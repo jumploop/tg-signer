@@ -201,6 +201,11 @@ API ID is rejected, create your own credentials at
 
 Signer `chat_id` also supports integer IDs and `@`-prefixed usernames such as
 `@neo`.
+If the session does not yet know the chat's `access_hash` (common after logging
+in again or switching accounts), sending re-resolves the peer once and retries.
+If a numeric ID still fails and the chat has a public username, it retries with
+`@username`. If that also fails, open the chat once with that account, or use
+`@username` in the config.
 
 For forum-style groups, the login output also prints each topic's
 `message_thread_id`, which can be used directly with `--message-thread-id`.

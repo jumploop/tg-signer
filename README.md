@@ -181,6 +181,7 @@ tg-signer login
 运行任务（`run` / `run-once` / `multi-run` / `automation run`）时，若已存在有效 session 文件会直接复用，无需重复登录；仅当 session 缺失或失效时才需要先执行 `tg-signer login` 或到 WebUI「账号管理」页登录。
 WebUI 账号登录请填写带国家码的手机号（如 `+8613800138000`）。Telegram 可能把验证码发送到已登录设备的 Telegram 服务对话、短信或电话；页面会提示本次投递方式，未收到可点「重新发送」切换下一种方式。若 Telegram 已用尽该号码当前可用的验证码通道（提示「已用尽可用通道」/ `SEND_CODE_UNAVAILABLE`），可在弹窗切到「二维码登录」，用已登录该账号的手机 Telegram 扫码完成登录（手机端路径：设置 → 隐私和安全 → 设备 → 扫描二维码）。若提示「该账号名已有有效 session」，说明该账号名已登录过，不会重复发送验证码，请更换账号名或先登出该账号。若提示 API ID 被限制，请到 [my.telegram.org](https://my.telegram.org) 申请自己的应用凭据，并设置 `TG_API_ID` / `TG_API_HASH` 后重启 WebUI。
 签到任务里的`chat_id`同时支持整数ID和以`@`开头的username，例如`@neo`。
+若 session 里还没有该对话的 `access_hash`（常见于重新登录或换号后），发送时会自动重新解析一次并重试；数字 ID 仍失败且该会话有公开 username 时，会改用 `@username` 再试一次。仍然失败请先用该账号在 Telegram 打开一次该对话，或把 `chat_id` 改成 `@username`。
 对于论坛群组，登录输出中会额外打印每个话题的 `message_thread_id`，可直接用于 `--message-thread-id`。
 
 如果目标对话不在最近列表中，可以在 Telegram 新建一个普通 Folder，手动把目标对话加入其中，然后按名称或 ID 加载：

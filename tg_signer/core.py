@@ -270,6 +270,10 @@ _API_MIN_INTERVAL_SECONDS = 0.35
 _API_FLOODWAIT_PADDING_SECONDS = 0.5
 _API_MAX_FLOODWAIT_RETRIES = 2
 
+# 命中 PEER_ID_INVALID 后重建 peer 缓存时最多扫描的最近对话条数。
+# GetDialogs 每页 100 条,这个上限等于最多 3 次请求;只是失败兜底,不常触发。
+_PEER_REFRESH_DIALOG_LIMIT = 300
+
 # 一轮签到里所有 chat 都失败时的重试间隔(秒)。不能直接等到下一个 sign_at,
 # 否则一次网络抖动就等同于当天漏签。
 _ALL_FAILED_RETRY_SECONDS = 60
@@ -659,7 +663,21 @@ class BaseUserWorker(Generic[ConfigT]):
         call: Callable[[], Awaitable[ApiCallResultT]],
         *,
         retry_on_floodwait: bool = True,
+        peer: Optional[Union[int, str]] = None,
+        call_with_peer: Optional[
+            Callable[[Union[int, str]], Awaitable[ApiCallResultT]]
+        ] = None,
     ) -> ApiCallResultT:
+        """统一限流 + FloodWait 重试，并在给定 ``peer`` 时兜底 PEER_ID_INVALID。
+
+        ``peer`` 只在调用方明确知道「这次调用针对哪个会话」时传入（发消息、
+        拉成员等）。命中 ``PeerIdInvalid`` 时先重建该会话在 session 里的映射，
+        再重试一次；仍然失败才把原始错误抛给调用方，不会无限重试。
+
+        ``call_with_peer`` 让重试可以换一个标识符：数字 id 报错但能解析出
+        ``@username`` 时，用 username 重新调用一次 —— ResolveUsername 由服务端
+        完成，不依赖本地 session 里是否存了 access_hash。
+        """
         key = self.app.key
         lock = _API_ASYNC_LOCKS.get(key)
         if lock is None:
@@ -667,6 +685,10 @@ class BaseUserWorker(Generic[ConfigT]):
             _API_ASYNC_LOCKS[key] = lock
 
         retries_left = _API_MAX_FLOODWAIT_RETRIES
+        # 只在调用方给出会话时允许一次「重新解析 + 重试」；取自身信息、删消息
+        # 这类与具体会话无关的调用重试没有意义。
+        peer_retries_left = 1 if peer is not None else 0
+        peer_error: Optional[BaseException] = None
         while True:
             async with lock:
                 loop = asyncio.get_running_loop()
@@ -693,12 +715,127 @@ class BaseUserWorker(Generic[ConfigT]):
                         f"{operation} 触发 FloodWait，等待 {wait_seconds:.1f}s 后重试（剩余重试 {retries_left} 次）",
                         level="WARNING",
                     )
+                except errors.PeerIdInvalid as e:
+                    _API_LAST_CALL_AT[key] = loop.time()
+                    if peer_retries_left <= 0:
+                        raise
+                    peer_retries_left -= 1
+                    peer_error = e
+                    self.log(
+                        f"{operation} 报 PEER_ID_INVALID，尝试重新解析会话 {peer!r}",
+                        level="WARNING",
+                    )
                 else:
                     _API_LAST_CALL_AT[key] = loop.time()
                     return result
+            if peer_error is not None:
+                error, peer_error = peer_error, None
+                resolved_peer = await self._refresh_peer(peer)
+                if resolved_peer is not None:
+                    if resolved_peer != peer:
+                        self.log(
+                            f"会话 {peer!r} 改用 {resolved_peer!r} 重试 {operation}"
+                        )
+                        if call_with_peer is not None:
+
+                            async def _retry_with(resolved=resolved_peer):
+                                return await call_with_peer(resolved)
+
+                            call = _retry_with
+                        peer = resolved_peer
+                    else:
+                        self.log(f"会话 {peer!r} 已重新登记，重试 {operation}")
+                    continue
+                self.log(
+                    f"{operation} 失败：会话 {peer!r} 不在 session 中（缺少 access_hash）。"
+                    "请用该账号在 Telegram 里打开一次该对话，或把 chat_id 改成 @username。",
+                    level="ERROR",
+                )
+                raise error
             # 退避必须在锁外等待:FloodWait 常见数百秒,持锁等待会把同一
             # client 的其它任务(包括其它 chat 的签到)全部串行阻塞。
             await asyncio.sleep(wait_seconds)
+
+    async def _refresh_peer(self, peer: Union[int, str]) -> Optional[Union[int, str]]:
+        """重建 ``peer`` 在 session 里的映射，返回重试时应使用的标识符。
+
+        Telegram 的数字 id 只有配上 access_hash 才能定位会话，而 access_hash
+        只在真正和该会话产生交互时才会写进 session。重新登录 / 换号后 session
+        里没有这个 peer，``send_message`` 就会直接 400 PEER_ID_INVALID —— 哪怕
+        配置里的 chat_id 本身是对的。
+
+        两种重建方式：
+
+        - ``@username``：走 contacts.ResolveUsername，服务端会顺带下发 access_hash；
+        - 数字 id：翻最近的对话，GetDialogs 会把用户 / 群组 / 频道写回 session，
+          已归档的对话再单独扫一遍。
+
+        返回值：
+
+        - ``None``：重建失败，调用方应把原始 ``PeerIdInvalid`` 抛出去；
+        - ``@username``：该会话有公开 username，用它重试可以绕开本地
+          access_hash（Bot 场景最稳）；
+        - 原始数字 id：access_hash 已写回 session，可以原样重试。
+        """
+        if isinstance(peer, str) and peer.lstrip("@").isdigit():
+            # 纯数字字符串在 Kurigram 里会被当成手机号走 ResolvePhone，
+            # 这里统一归一化成 int，保证后续比较 / 解析走同一条路径。
+            peer = int(peer.lstrip("@"))
+
+        if isinstance(peer, str):
+            try:
+                await self._call_telegram_api(
+                    "contacts.ResolveUsername",
+                    lambda: self.app.get_chat(peer, force_full=False),
+                )
+            except Exception as e:  # noqa: BLE001
+                self.log(f"按 username 重新解析会话失败: {e}", level="WARNING")
+                return None
+            return peer
+
+        username: Optional[str] = None
+
+        async def _scan_dialogs() -> bool:
+            nonlocal username
+            for from_archive in (False, True):
+                async for dialog in self.app.get_dialogs(
+                    limit=_PEER_REFRESH_DIALOG_LIMIT,
+                    from_archive=from_archive,
+                ):
+                    chat = getattr(dialog, "chat", None)
+                    if chat is not None and chat.id == peer:
+                        username = getattr(chat, "username", None)
+                        return True
+            return False
+
+        try:
+            await self._call_telegram_api("messages.GetDialogs", _scan_dialogs)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"刷新会话列表失败: {e}", level="WARNING")
+
+        # 有公开 username 时优先用它重试：ResolveUsername 不依赖本地
+        # access_hash，比「扫到了对话但 hash 仍不可用」更可靠。
+        if username:
+            alias = f"@{username}"
+            try:
+                await self._call_telegram_api(
+                    "contacts.ResolveUsername",
+                    lambda alias=alias: self.app.get_chat(alias, force_full=False),
+                )
+            except Exception as e:  # noqa: BLE001
+                self.log(f"改用 {alias!r} 解析会话失败: {e}", level="WARNING")
+            else:
+                return alias
+
+        # 没有 username（或解析失败）时，确认数字 id 是否已能解析。
+        try:
+            await self._call_telegram_api(
+                "resolve_peer", lambda: self.app.resolve_peer(peer)
+            )
+        except Exception as e:  # noqa: BLE001
+            self.log(f"会话 {peer!r} 仍未登记到 session: {e}", level="WARNING")
+            return None
+        return peer
 
     def ask_for_config(self):
         raise NotImplementedError
@@ -914,6 +1051,10 @@ class BaseUserWorker(Generic[ConfigT]):
         message = await self._call_telegram_api(
             "messages.SendMessage",
             lambda: self.app.send_message(chat_id, text, **send_kwargs),
+            peer=chat_id,
+            call_with_peer=lambda target: self.app.send_message(
+                target, text, **send_kwargs
+            ),
         )
         await _delete_message_later(
             self, message, delete_after, f"Message「{text}」 to {chat_id}"
@@ -946,6 +1087,10 @@ class BaseUserWorker(Generic[ConfigT]):
         message = await self._call_telegram_api(
             "messages.SendMedia",
             lambda: self.app.send_dice(chat_id, emoji, **send_kwargs),
+            peer=chat_id,
+            call_with_peer=lambda target: self.app.send_dice(
+                target, emoji, **send_kwargs
+            ),
         )
         if message is not None:
             await _delete_message_later(
@@ -961,16 +1106,19 @@ class BaseUserWorker(Generic[ConfigT]):
             filter_ = ChatMembersFilter.ADMINISTRATORS
             query = ""
 
-        async def collect_members():
+        async def collect_members(target=chat_id):
             return [
                 member
                 async for member in self.app.get_chat_members(
-                    chat_id, query, limit=limit, filter=filter_
+                    target, query, limit=limit, filter=filter_
                 )
             ]
 
         members = await self._call_telegram_api(
-            "messages.GetChatParticipants", collect_members
+            "messages.GetChatParticipants",
+            collect_members,
+            peer=chat_id,
+            call_with_peer=collect_members,
         )
         for member in members:
             yield member
@@ -991,18 +1139,23 @@ class BaseUserWorker(Generic[ConfigT]):
                 )
 
     async def get_forum_topics(self, chat_id: Union[int, str], limit: int = 20):
-        async def _collect_topics():
+        async def _collect_topics(target=chat_id):
             # 列表必须建在闭包**内部**：get_forum_topics 是异步生成器，可能在
             # 迭代到一半时抛 FloodWait，而 _call_telegram_api 会重新调用这个
             # 闭包。若列表建在闭包外，上一次已经 append 进去的 topic 不会被清掉，
             # 重试的结果就是「1,2,3,1,2,3」——list-topics 与登录时的 topic 预览
             # 都会重复打印（每多一次重试就多一份）。
             topics = []
-            async for topic in self.app.get_forum_topics(chat_id, limit=limit):
+            async for topic in self.app.get_forum_topics(target, limit=limit):
                 topics.append(topic)
             return topics
 
-        return await self._call_telegram_api("channels.GetForumTopics", _collect_topics)
+        return await self._call_telegram_api(
+            "channels.GetForumTopics",
+            _collect_topics,
+            peer=chat_id,
+            call_with_peer=_collect_topics,
+        )
 
     async def _ensure_logged_in(self) -> None:
         if self.user is None:
@@ -1104,6 +1257,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             resolved_chat = await self._call_telegram_api(
                 "contacts.ResolveUsername",
                 lambda: self.app.get_chat(chat.chat_id),
+                peer=chat.chat_id,
+                call_with_peer=lambda target: self.app.get_chat(target),
             )
             resolved_route_key = self.get_route_key(
                 resolved_chat.id, chat.message_thread_id
@@ -1958,6 +2113,15 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                         schedule_date=schedule_date,
                         message_thread_id=message_thread_id,
                     ),
+                    peer=chat_id,
+                    call_with_peer=lambda target, schedule_date=next_dt: (
+                        self.app.send_message(
+                            target,
+                            text,
+                            schedule_date=schedule_date,
+                            message_thread_id=message_thread_id,
+                        )
+                    ),
                 )
                 await asyncio.sleep(0.1)
                 print(f"已配置次数：{n + 1}")
@@ -1970,6 +2134,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             messages = await self._call_telegram_api(
                 "messages.GetScheduledHistory",
                 lambda: self.app.get_scheduled_messages(chat_id),
+                peer=chat_id,
+                call_with_peer=self.app.get_scheduled_messages,
             )
             for message in messages:
                 print(f"{message.date}: {message.text}")

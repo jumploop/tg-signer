@@ -64,7 +64,8 @@ class TestBaseUserWorker:
 
         worker.app = FakeApp()
 
-        async def fake_call(operation, call):
+        async def fake_call(operation, call, **kwargs):
+            del kwargs
             calls.append(operation)
             return await call()
 
@@ -3288,3 +3289,176 @@ async def test_client_exit_cleans_up_when_stop_raises_non_connection_error(
     assert core._CLIENT_REFS[key] == 0
     assert key not in core._CLIENT_INSTANCES
     assert key not in core._API_LAST_CALL_AT
+
+
+# ---------------------------------------------------------------------------
+# 回归：PEER_ID_INVALID 的自动重新解析
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_send_message_refreshes_peer_and_retries_once(
+    monkeypatch, signer_factory
+):
+    """回归：session 里缺 access_hash 时以前直接抛 400 PEER_ID_INVALID。
+
+    重新登录 / 换号后 session 不带旧 peer，数字 chat_id 的签到会天天失败，
+    而配置本身是对的。现在应该先重建 peer 映射再重试一次。
+    """
+    import tg_signer.core as core
+
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0.0)
+
+    signer = signer_factory()
+    message = SimpleNamespace(delete=SimpleNamespace(chat_id=1, message_ids=[9]))
+    send = AsyncMock(
+        side_effect=[core.errors.PeerIdInvalid("PEER_ID_INVALID"), message]
+    )
+    monkeypatch.setattr(signer.app, "send_message", send)
+
+    refresh = AsyncMock(return_value=8838488050)
+    monkeypatch.setattr(signer, "_refresh_peer", refresh)
+
+    result = await signer.send_message(8838488050, "签到")
+
+    assert result is message
+    assert send.await_count == 2
+    refresh.assert_awaited_once_with(8838488050)
+
+
+@pytest.mark.asyncio
+async def test_send_message_raises_when_peer_cannot_be_refreshed(
+    monkeypatch, signer_factory
+):
+    """重新解析也失败时只重试一次，然后抛出原始 PeerIdInvalid。"""
+    import tg_signer.core as core
+
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0.0)
+
+    signer = signer_factory()
+    send = AsyncMock(side_effect=core.errors.PeerIdInvalid("PEER_ID_INVALID"))
+    monkeypatch.setattr(signer.app, "send_message", send)
+
+    refresh = AsyncMock(return_value=None)
+    monkeypatch.setattr(signer, "_refresh_peer", refresh)
+
+    with pytest.raises(core.errors.PeerIdInvalid):
+        await signer.send_message(8838488050, "签到")
+
+    assert send.await_count == 1
+    refresh.assert_awaited_once_with(8838488050)
+
+
+@pytest.mark.asyncio
+async def test_call_telegram_api_without_peer_does_not_retry_peer_id_invalid(
+    monkeypatch, signer_factory
+):
+    """没给 peer 的调用（与具体会话无关）不应触发重新解析。"""
+    import tg_signer.core as core
+
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0.0)
+
+    signer = signer_factory()
+    attempts = {"count": 0}
+
+    async def boom():
+        attempts["count"] += 1
+        raise core.errors.PeerIdInvalid("PEER_ID_INVALID")
+
+    with pytest.raises(core.errors.PeerIdInvalid):
+        await signer._call_telegram_api("test", boom)
+
+    assert attempts["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_peer_scans_dialogs_for_numeric_chat_id(
+    monkeypatch, signer_factory
+):
+    """数字 id 只能靠 GetDialogs 把 access_hash 写回 session。"""
+    import tg_signer.core as core
+
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0.0)
+
+    signer = signer_factory()
+    scanned = []
+
+    async def fake_get_dialogs(limit=None, from_archive=None):
+        scanned.append((limit, from_archive))
+        for chat_id in (111, 8838488050):
+            yield SimpleNamespace(chat=SimpleNamespace(id=chat_id))
+
+    monkeypatch.setattr(signer.app, "get_dialogs", fake_get_dialogs)
+    resolve = AsyncMock(return_value=object())
+    monkeypatch.setattr(signer.app, "resolve_peer", resolve)
+
+    assert await signer._refresh_peer(8838488050) == 8838488050
+    assert scanned == [(core._PEER_REFRESH_DIALOG_LIMIT, False)]
+    resolve.assert_awaited_once_with(8838488050)
+
+
+@pytest.mark.asyncio
+async def test_refresh_peer_resolves_username(monkeypatch, signer_factory):
+    """@username 走 contacts.ResolveUsername，不翻对话列表。"""
+    import tg_signer.core as core
+
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0.0)
+
+    signer = signer_factory()
+    get_chat = AsyncMock(return_value=SimpleNamespace(id=8838488050))
+    monkeypatch.setattr(signer.app, "get_chat", get_chat)
+    monkeypatch.setattr(signer.app, "resolve_peer", AsyncMock(return_value=object()))
+
+    assert await signer._refresh_peer("@lfreeai_bot") == "@lfreeai_bot"
+    get_chat.assert_awaited_once_with("@lfreeai_bot", force_full=False)
+
+
+@pytest.mark.asyncio
+async def test_refresh_peer_prefers_username_from_dialogs(monkeypatch, signer_factory):
+    """数字 id 报错时，能从对话里拿到 username 就改用 @username。"""
+    import tg_signer.core as core
+
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0.0)
+
+    signer = signer_factory()
+
+    async def fake_get_dialogs(limit=None, from_archive=None):
+        del limit, from_archive
+        yield SimpleNamespace(
+            chat=SimpleNamespace(id=8838488050, username="lfreeai_bot")
+        )
+
+    monkeypatch.setattr(signer.app, "get_dialogs", fake_get_dialogs)
+    get_chat = AsyncMock(return_value=SimpleNamespace(id=8838488050))
+    monkeypatch.setattr(signer.app, "get_chat", get_chat)
+    resolve = AsyncMock(return_value=object())
+    monkeypatch.setattr(signer.app, "resolve_peer", resolve)
+
+    assert await signer._refresh_peer(8838488050) == "@lfreeai_bot"
+    get_chat.assert_awaited_once_with("@lfreeai_bot", force_full=False)
+    # 已经能用 username 解析，就不需要再验证数字 id。
+    resolve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_send_message_retries_with_username_after_peer_id_invalid(
+    monkeypatch, signer_factory
+):
+    """回归：数字 id 报错后应改用 @username 重发，保证任务继续跑。"""
+    import tg_signer.core as core
+
+    monkeypatch.setattr(core, "_API_MIN_INTERVAL_SECONDS", 0.0)
+
+    signer = signer_factory()
+    message = SimpleNamespace(delete=SimpleNamespace(chat_id=1, message_ids=[9]))
+    send = AsyncMock(
+        side_effect=[core.errors.PeerIdInvalid("PEER_ID_INVALID"), message]
+    )
+    monkeypatch.setattr(signer.app, "send_message", send)
+    monkeypatch.setattr(signer, "_refresh_peer", AsyncMock(return_value="@lfreeai_bot"))
+
+    assert await signer.send_message(8838488050, "签到") is message
+    assert [call.args[0] for call in send.await_args_list] == [
+        8838488050,
+        "@lfreeai_bot",
+    ]

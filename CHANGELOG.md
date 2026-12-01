@@ -2,6 +2,14 @@
 
 ## 版本变动日志
 
+### 未发布
+
+**修复**
+- `PEER_ID_INVALID`：发消息、拉成员、拉话题等按会话的调用，在 session 缺少该
+  peer 的 `access_hash` 时（重新登录、换号后常见）会先按 username 解析或翻最近
+  对话重建 peer 映射，再重试一次；数字 ID 仍失败且会话有公开 username 时改用
+  `@username` 重试，尽量保证任务继续运行；全部失败才报错并给出可操作提示
+
 ### 0.9.2
 
 基于 [amchii/tg-signer](https://github.com/amchii/tg-signer) 的 `0.9.2`（`cc05ae9`）
