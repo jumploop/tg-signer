@@ -43,7 +43,6 @@ SIGNER_PAYLOAD = {
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     """每个测试使用独立工作目录，并在临时目录中启动应用。"""
-    # 可切换的工作目录默认只含初始工作目录的父目录，这里显式放开到 tmp_path。
     monkeypatch.setenv(data_mod.WORKDIR_ROOTS_ENV, str(tmp_path))
     server.state.set_workdir(str(tmp_path))
     with TestClient(server.app) as test_client:
@@ -81,7 +80,6 @@ def test_switch_workdir_rebinds_log_file_to_new_dir(client, tmp_path, monkeypatc
     assert resp.status_code == 200
     reported = pathlib.Path(resp.json()["log_path"])
 
-    # configure_logger 的默认 logger 名是 "tg-signer"（连字符）。
     logger = logging.getLogger("tg-signer")
     logger.warning("probe-after-switch")
     for handler in logger.handlers:
@@ -125,7 +123,6 @@ def test_state_rejects_workdir_outside_allowed_roots(client, tmp_path, relative)
     assert resp.status_code == 400, resp.json()
     assert "越界" in resp.json()["detail"]
     assert not outside.exists()
-    # 失败后工作目录保持不变
     assert client.get("/api/state").json()["workdir"] == str(tmp_path)
 
 
@@ -181,11 +178,9 @@ def test_config_suggest_name(client):
     name = resp.json()["name"]
     assert name.startswith("sign_My_Group_")
 
-    # 无标题时退回用 chat_id 兜底，且缺省参数也要能工作
     fallback = client.get("/api/configs/signer/suggest-name").json()["name"]
     assert fallback.startswith("sign_")
 
-    # 无标题但有用户名时，用用户名而不是数字 ID 兜底
     by_user = client.get(
         "/api/configs/signer/suggest-name",
         params={"chat_id": "-1001234567890", "username": "my_group"},
@@ -233,7 +228,6 @@ def test_configs_list_automation_names(client, tmp_path):
     (tmp_path / "automations" / "nightly" / "config.yaml").write_text(
         "rules: []", encoding="utf-8"
     )
-    # 残留空目录不应被列出
     (tmp_path / "automations" / "ghost").mkdir(parents=True)
 
     resp = client.get("/api/configs/automation")
@@ -294,7 +288,6 @@ def test_llm_config_roundtrip(client, monkeypatch, tmp_path):
 
     payload = client.get("/api/llm-config").json()
     assert payload["has_env"] is False
-    # 明文密钥不回显，只给尾部 4 位的掩码
     assert payload["config"]["api_key"] == "****efgh"
     assert "sk-test-abcdefgh" not in resp.text
     assert payload["config"]["base_url"] == "https://example.com/v1"
@@ -408,24 +401,14 @@ def test_logs(client, tmp_path):
     assert any(str(f).endswith("tg-signer.log") for f in files)
 
 
-# ---------------------------------------------------------------------------
-# 越权 / 路径穿越（负向用例）
-#
-# 历史上 `/api/logs?path=` 是任意文件读取原语（能读到 *.session_string 与
-# .openai_config.json），`account` 与配置名则未归一化，可越界创建 / 删除文件。
-# ---------------------------------------------------------------------------
-
-
 def test_logs_rejects_path_outside_log_dir(client, tmp_path):
     """只有 <workdir>/logs 下的文件可读，其余一律 400。"""
     log_dir = tmp_path / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / "tg-signer.log").write_text("real\n", encoding="utf-8")
 
-    # workdir 根目录下的敏感文件（session / LLM key 都在这一层）
     secret = tmp_path / "acc.session_string"
     secret.write_text("SESSION-STRING-SECRET\n", encoding="utf-8")
-    # workdir 之外的文件
     outside = tmp_path.parent / "tg_signer_audit_outside.log"
     outside.write_text("OUTSIDE-SECRET\n", encoding="utf-8")
 
@@ -466,7 +449,6 @@ def test_logs_expose_task_logs_from_subdirectories(client, tmp_path):
     task_log.write_text("task line\n", encoding="utf-8")
 
     listed = client.get("/api/logs/files").json()["files"]
-    # 能列出来，且排在 0 字节主日志之前（前端取第一个作为默认选中项）。
     assert listed[0] == str(task_log)
 
     resp = client.get("/api/logs", params={"path": str(task_log)})
@@ -499,7 +481,6 @@ def test_logs_work_with_relative_workdir(client, tmp_path, monkeypatch):
         resp = client.get("/api/logs", params={"path": item})
         assert resp.status_code == 200, f"{item} 读取失败: {resp.json()}"
 
-    # 不指定 path 的默认读取也必须落到有内容的文件上。
     assert "task line" in client.get("/api/logs").json()["lines"]
 
 
@@ -681,15 +662,12 @@ def test_auth_login_locks_out_after_max_attempts(
         assert resp.status_code == 200
         assert resp.json()["ok"] is False
 
-    # 触发上限的那次请求直接 429（旧实现要到下一次才 429）。
     locked = client.post("/api/auth/login", json={"code": "wrong"})
     assert locked.status_code == 429
     assert "尝试次数过多" in locked.json()["detail"]
 
-    # 锁定期内：不带凭据 / 带错误凭据仍然 429。
     assert client.get("/api/state").status_code == 429
 
-    # 锁定期内：正确 Bearer 必须照常放行（先验后锁）。
     assert (
         client.get(
             "/api/state", headers={"Authorization": "Bearer secret123"}
@@ -697,11 +675,10 @@ def test_auth_login_locks_out_after_max_attempts(
         == 200
     )
 
-    # 锁定期内：正确授权码登录放行，并清空失败计数解除锁定。
     good_login = client.post("/api/auth/login", json={"code": "secret123"})
     assert good_login.status_code == 200
     assert good_login.json()["ok"] is True
-    assert client.get("/api/state").status_code == 401  # 锁已解除，回到未认证
+    assert client.get("/api/state").status_code == 401
 
 
 def test_protected_endpoints_record_auth_failures(
@@ -720,7 +697,6 @@ def test_protected_endpoints_record_auth_failures(
         ).status_code
         for i in range(attempts + 1)
     ]
-    # 前 4 次正常 401；第 5 次（触发上限）起开始 429。
     assert statuses[: attempts - 1] == [401] * (attempts - 1)
     assert statuses[-2:] == [429, 429], "受保护端点上的错误凭据必须参与失败计数"
 
@@ -828,18 +804,12 @@ def test_llm_config_ui_leaves_the_stored_key_blank():
     chunks = []
     for chunk in assets_dir.glob("*.js"):
         text = chunk.read_text(encoding="utf-8")
-        # `llm-form` 是 LlmConfig.vue 的 scoped class，用它定位该组件所在的 chunk。
         if "llm-form" in text:
             chunks.append((chunk.name, text))
     assert chunks, "未找到打包后的 LLM 配置组件"
 
     missing = [name for name, text in chunks if "留空表示不修改" not in text]
     assert not missing, f"以下产物的 LLM 配置界面未体现「留空表示不修改」: {missing}"
-
-
-# ---------------------------------------------------------------------------
-# LLM 配置：仅环境变量、以及本地配置文件损坏
-# ---------------------------------------------------------------------------
 
 
 def test_llm_config_saves_with_env_only_key(client, monkeypatch, tmp_path):
@@ -865,7 +835,6 @@ def test_llm_config_saves_with_env_only_key(client, monkeypatch, tmp_path):
     assert config["base_url"] == "https://env.example/v1"
     assert config["model"] == "gpt-4o-env"
 
-    # 掩码回显同样视为「不修改密钥」。
     mask = client.get("/api/llm-config").json()["config"]["api_key"]
     resp = client.post("/api/llm-config", json={"api_key": mask})
     assert resp.status_code == 200, resp.json()
@@ -909,7 +878,6 @@ def test_llm_config_test_endpoint_survives_corrupt_file(client, monkeypatch, tmp
     assert resp.status_code == 400, resp.text
     assert "API Key" in resp.json()["detail"]
 
-    # 环境变量里有 Key 时，损坏的本地文件不应妨碍测试连通性。
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-87654321")
     seen = {}
 
@@ -921,11 +889,6 @@ def test_llm_config_test_endpoint_survives_corrupt_file(client, monkeypatch, tmp
     resp = client.post("/api/llm-config/test", json={"api_key": ""})
     assert resp.status_code == 200, resp.text
     assert seen["api_key"] == "sk-env-87654321"
-
-
-# ---------------------------------------------------------------------------
-# 损坏的本地数据（SQLite / me.json / YAML）不能让接口 500
-# ---------------------------------------------------------------------------
 
 
 def test_records_endpoint_survives_corrupt_sqlite(client, tmp_path):
@@ -958,11 +921,6 @@ def test_automation_config_with_invalid_yaml_returns_400(client, tmp_path):
     resp = client.get("/api/configs/automation/broken")
     assert resp.status_code == 400, resp.text
     assert "YAML" in resp.json()["detail"]
-
-
-# ---------------------------------------------------------------------------
-# 账号登出：不存在的账号不得发起真实连接
-# ---------------------------------------------------------------------------
 
 
 def test_logout_nonexistent_account_does_not_connect(client, monkeypatch):
@@ -1014,15 +972,6 @@ def test_logout_existing_account_still_reports_ok(client, monkeypatch, tmp_path)
     assert "已登出" in resp.json()["message"]
 
 
-# ---------------------------------------------------------------------------
-# 切换工作目录这条路径的回归
-#
-# POST /api/state 是同步端点（跑在 Starlette 线程池里，两个请求可以真的并发），
-# 而且它一改，全服务都跟着换目录：配置读写、任务启停、日志、账号登录会话全部按
-# ``state.workdir`` 解析。下面的用例逐个钉住这条路径上曾经悄悄失守的地方。
-# ---------------------------------------------------------------------------
-
-
 class _FakeLoginSession:
     """最小登录会话替身：``close_all_login_sessions`` 只需要能关闭它。
 
@@ -1071,7 +1020,6 @@ def test_switch_workdir_closes_live_login_sessions(
     session = _FakeLoginSession("acc")
     with server.account_mod._LOGIN_SESSIONS_LOCK:
         server.account_mod.LOGIN_SESSIONS["acc"] = session
-    # 前置条件：这个会话远未到 TTL，按 TTL 回收抓不到它。
     assert server.account_mod.prune_login_sessions() == []
 
     resp = client.post("/api/state", json={"workdir": str(tmp_path / "other")})
@@ -1100,15 +1048,13 @@ def test_concurrent_state_switch_cannot_leave_a_stale_workdir(
     workdir_3 = tmp_path / "three"
 
     real_setup = server.data_mod._setup_webui_logger
-    a_parked = threading.Event()  # A 已切到 W2、卡在「重绑日志」这一步上
-    b_done = threading.Event()  # B 已经跑完（成功切换并返回）
+    a_parked = threading.Event()
+    b_done = threading.Event()
     results: dict = {}
     errors: list = []
 
     def fake_setup(workdir):
         if pathlib.Path(workdir).resolve() == workdir_2.resolve():
-            # 模拟「切到新目录后日志重绑失败」。这里等 B 是为了让**旧实现**的
-            # 交错必然发生；有了 _STATE_SWITCH_LOCK，B 根本进不来，只会超时。
             a_parked.set()
             b_done.wait(timeout=0.05)
             raise OSError("模拟磁盘故障")
@@ -1136,7 +1082,6 @@ def test_concurrent_state_switch_cannot_leave_a_stale_workdir(
     assert results["a"].status_code == 400, results["a"].json()
     assert results["b"].status_code == 200, results["b"].json()
 
-    # B 的响应告诉前端「现在是 W3」，服务端就必须真的在 W3 上服务。
     told = results["b"].json()["workdir"]
     live = client.get("/api/state").json()
     assert told == str(workdir_3), told
@@ -1175,8 +1120,6 @@ def test_run_status_hides_processes_from_other_workdirs(client, tmp_path):
         assert payload["tasks"] == {"signer:acc_here": True}
         assert payload["task_names"] == {"signer:acc_here": ["task_here"]}
 
-        # 旧目录那一行不该出现；而且即便手工提交它的停止请求，也确实是「未在运行」
-        # —— 这正是「显示运行中、按钮点了没反应」时用户看到的组合。
         stop = client.post(
             "/api/run/stop", json={"kind": "signer", "account": "acc_elsewhere"}
         )
@@ -1204,7 +1147,7 @@ def test_delete_config_reports_failure_instead_of_faked_success(client, tmp_path
     assert saved.status_code == 200, saved.text
     config_file = tmp_path / "signs" / "demo" / "config.json"
 
-    with open(config_file, "rb"):  # 占住文件 → 删不掉
+    with open(config_file, "rb"):
         resp = client.delete("/api/configs/signer/demo")
 
     assert resp.status_code != 200, f"删不掉却回报成功: {resp.text}"
@@ -1281,7 +1224,6 @@ def test_auth_login_throttles_repeated_guesses_of_the_same_code(
         assert resp.json()["ok"] is False
     elapsed = time.perf_counter() - started
 
-    # 第一次没有上次记录可等（last 缺省 0.0），后两次各必须等满一个间隔。
     assert elapsed >= 2 * interval * 0.9, (
         f"连续猜测同一码未被限速，3 次只耗时 {elapsed:.3f}s"
     )

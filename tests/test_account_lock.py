@@ -51,17 +51,14 @@ def test_account_lock_acquire_and_release(tmp_path):
     try:
         with pytest.raises(runner.AccountLocked):
             runner._acquire_account_lock(tmp_path, "alice")
-        # 不同账号互不影响
         h2 = runner._acquire_account_lock(tmp_path, "bob")
         try:
-            # 仍然: bob 占着锁时,alice 也能再次 acquire 吗? 不能,因为 alice 自己还拿着
             with pytest.raises(runner.AccountLocked):
                 runner._acquire_account_lock(tmp_path, "alice")
         finally:
             h2.release()
     finally:
         h1.release()
-    # 全部释放后 alice 可再次 acquire
     h3 = runner._acquire_account_lock(tmp_path, "alice")
     h3.release()
 
@@ -70,7 +67,7 @@ def test_account_lock_release_is_idempotent(tmp_path):
     """重复 release 不抛异常(LockHandle 内部置 _locked=False 防双 unlock)。"""
     h = runner._acquire_account_lock(tmp_path, "alice")
     h.release()
-    h.release()  # 不应抛
+    h.release()
 
 
 def test_start_rejects_when_account_already_running(monkeypatch, tmp_path):
@@ -84,13 +81,11 @@ def test_start_rejects_when_account_already_running(monkeypatch, tmp_path):
     ok1, _ = runner.start("signer", "t1", tmp_path, "alice")
     assert ok1
 
-    # 第二次 start 同账号(任意 task) → 拒绝
     ok2, msg2 = runner.start("signer", "t2", tmp_path, "alice")
     assert not ok2
     assert "alice" in msg2
     assert "已在运行" in msg2
 
-    # stop 后可再 start
     ok_stop, _ = runner.stop("signer", "alice", tmp_path)
     assert ok_stop
     ok3, _ = runner.start("signer", "t3", tmp_path, "alice")
@@ -105,13 +100,11 @@ def test_start_rejects_when_lock_held_by_orphan_handle(monkeypatch, tmp_path):
         lambda *a, **k: [sys.executable, "-c", "import time; time.sleep(60)"],
     )
 
-    # 手动占一个锁(模拟另一个 WebUI 实例还在用)
     handle = runner._acquire_account_lock(tmp_path, "alice")
     try:
         ok, msg = runner.start("signer", "t1", tmp_path, "alice")
         assert not ok
         assert "alice" in msg
-        # 不应在 _PROCESSES 中留条目
         assert runner.process_key("signer", "alice", tmp_path) not in runner._PROCESSES
         assert runner.process_key("signer", "alice", tmp_path) not in runner._LOCKS
     finally:
@@ -150,7 +143,6 @@ def test_lock_released_after_immediate_exit(monkeypatch, tmp_path):
     assert "启动后立即退出" in msg
     assert runner.process_key("signer", "alice", tmp_path) not in runner._LOCKS
 
-    # 锁已释放 → 下次可成功 start
     state["running"] = True
     ok2, _ = runner.start("signer", "t_ok", tmp_path, "alice")
     assert ok2, "上次早退后锁未释放,新进程被拒"
@@ -166,10 +158,8 @@ def test_start_with_multiple_tasks_uses_single_lock(monkeypatch, tmp_path):
 
     ok, _ = runner.start("signer", ["t1", "t2", "t3"], tmp_path, "alice")
     assert ok
-    # 只一个进程 + 一个锁
     assert len(runner._PROCESSES) == 1
     assert len(runner._LOCKS) == 1
-    # 再次 start (任意 task) → 仍被拒
     ok2, _ = runner.start("signer", "t4", tmp_path, "alice")
     assert not ok2
 
@@ -186,7 +176,6 @@ def test_different_accounts_run_independently(monkeypatch, tmp_path):
     ok2, _ = runner.start("signer", "t1", tmp_path, "bob")
     ok3, _ = runner.start("signer", "t2", tmp_path, "charlie")
     assert ok1 and ok2 and ok3
-    # 注册表键按 workdir 作用域，但账号维度仍各自独立
     assert {k.split("|", 1)[-1] for k in runner._LOCKS} == {
         "signer:alice",
         "signer:bob",
@@ -194,7 +183,6 @@ def test_different_accounts_run_independently(monkeypatch, tmp_path):
     }
     assert all(k.startswith(str(tmp_path.resolve()) + "|") for k in runner._LOCKS)
 
-    # 同账号下 signer 已在跑 → automation 启动被拒(锁互斥)
     ok4, msg4 = runner.start("automation", "a1", tmp_path, "alice")
     assert not ok4
     assert "alice" in msg4

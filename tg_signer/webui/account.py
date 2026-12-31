@@ -27,27 +27,14 @@ from tg_signer.utils import resolve_under, write_json_atomic, write_text_atomic
 
 logger = logging.getLogger("tg-signer")
 
-# 每账号一个登录会话,会话内持有一个 daemon 线程 + 独立 event loop + 一个
-# Client。用户 send_code 之后中途放弃(关页面 / 不发验证码)时这些资源没人回收,
-# 所以给会话加 TTL,由下一次调用顺手淘汰。
 LOGIN_SESSION_TTL_SECONDS = 10 * 60
-# 扫码会话如果连续这么久没人轮询状态，基本可以确定用户已经关掉弹窗。
-# 这类会话会一直握着 <account>.session（以及 -journal），后续任何「获取最近
-# 对话 / 登出」都会撞上 database is locked，所以必须主动回收。
 QR_IDLE_TIMEOUT_SECONDS = 2 * 60
-# LOGIN_SESSIONS 由 FastAPI 线程池并发读写(每个请求一个线程),所有访问都要过锁。
 _LOGIN_SESSIONS_LOCK = threading.Lock()
 LOGIN_SESSIONS: Dict[str, "_AccountLoginSession"] = {}
 _ACCOUNT_USERS_FILE = "webui_accounts.json"
-# 登录在各自的线程里并发进行，映射文件的读-改-写必须串行，否则互相覆盖。
 _ACCOUNT_USERS_LOCK = threading.Lock()
-# 每个账号一把锁，用来把「关旧会话 -> 建新会话 -> 登记」这段串行化。
-# 不能直接用 _LOGIN_SESSIONS_LOCK：close() 和会话构造都是慢操作（前者要 join
-# 线程，最多 5s），持有全局锁会连累所有其它账号的登录与 TTL 回收。
 _LOGIN_LOCKS: Dict[str, threading.Lock] = {}
 
-# Telegram 可能把验证码发到已登录设备的 Telegram 服务对话、短信或电话。
-# 不把这个信息透出来，用户只会看到「已发送」然后一直等短信。
 _CODE_DELIVERY_LABELS = {
     "APP": "Telegram App",
     "SMS": "短信",
@@ -143,7 +130,6 @@ def _render_qr_svg(url: str) -> str:
         logger.warning("生成二维码失败", exc_info=True)
         return ""
     svg = buffer.getvalue().decode("utf-8")
-    # 内联进 HTML 时 <?xml ...?> 会被浏览器当成注释节点，去掉更干净。
     if svg.lstrip().startswith("<?xml"):
         svg = svg.split("?>", 1)[-1].lstrip()
     return svg
@@ -264,7 +250,6 @@ class _AccountLoginSession:
     def __init__(self, account: str, workdir: pathlib.Path):
         self.account = account
         self.workdir = pathlib.Path(workdir)
-        # 下面的 get_client 会把账号名拼进 session 文件路径,先校验一次。
         _account_path(account, self.workdir)
         self.created_at = time.monotonic()
         self.phone = ""
@@ -272,8 +257,6 @@ class _AccountLoginSession:
         self.sent_type: Optional[str] = None
         self.next_type: Optional[str] = None
         self.resend_at = 0.0
-        # 二维码登录状态：Telegram 的登录令牌约 30 秒过期，必须由后台任务
-        # 循环「等待扫码 -> 过期重建」，前端只负责轮询状态并重绘二维码。
         self.qr: Optional[QRLogin] = None
         self.qr_url = ""
         self.qr_svg = ""
@@ -281,13 +264,9 @@ class _AccountLoginSession:
         self.qr_state = "idle"
         self.qr_message = ""
         self.qr_task: Optional[asyncio.Task] = None
-        # 前端每次轮询 qr-status 都会刷新，用来判断扫码会话是否已被放弃。
         self.last_seen = time.monotonic()
         self._lock = threading.Lock()
         self.loop = asyncio.new_event_loop()
-        # 线程排在 get_client 之后再启动：get_client() 可能抛（session 文件不可用、
-        # 参数非法），而在它之前就 run_forever 的话，每次失败的登录尝试都会留下
-        # 一个仍在跑的线程和一个未关闭的 event loop，反复登录就持续堆积。
         self.thread = threading.Thread(
             target=self.loop.run_forever,
             daemon=True,
@@ -340,9 +319,6 @@ class _AccountLoginSession:
         label = _code_delivery_label(sent.type)
         if code_type == "APP":
             if not _enum_name(getattr(sent, "next_type", None)):
-                # Telegram 只在「确实存在已登录设备」时投递 App 验证码；同时
-                # next_type 为空意味着它连短信/电话备选都没给。实测这正是
-                # 「一直等不到验证码」的典型返回，必须把话说透。
                 return (
                     "验证码已发送到 Telegram App，但 Telegram 没有提供短信或电话"
                     "备选。请打开已登录该账号的 Telegram，查看「Telegram」官方"
@@ -478,13 +454,6 @@ class _AccountLoginSession:
             except Exception as exc:  # noqa: BLE001
                 return "error", _format_login_error(exc)
 
-    # ------------------------------------------------------------------
-    # 二维码登录
-    #
-    # 当 Telegram 拒绝下发短信/电话验证码（例如公开 api_id 被限流、该号码
-    # 已验证码通道用尽）时，唯一还能走通的路是「用已登录设备扫码」。
-    # ------------------------------------------------------------------
-
     def _refresh_qr(self) -> None:
         """读取 QRLogin 当前令牌，刷新 URL / 过期时间 / 渲染好的 SVG。"""
         if self.qr is None:
@@ -556,9 +525,6 @@ class _AccountLoginSession:
                 await self._close_client()
                 return
             self.qr_state = "ok"
-            # 登录已落盘就立刻断开 client：否则它持有的 session SQLite 文件
-            # （以及 -journal）会一直锁着，用户紧接着去「获取群组」就会撞上
-            # database is locked。状态保留，前端轮询仍能读到 ok。
             await self._close_client()
             return
 
@@ -573,7 +539,6 @@ class _AccountLoginSession:
         )
 
     def qr_status(self) -> Dict[str, Any]:
-        # 前端每 2 秒轮询一次，这里刷新心跳；停止轮询即视为用户放弃了这次登录。
         self.last_seen = time.monotonic()
         remaining = 0
         if self.qr_expires_at:
@@ -640,16 +605,11 @@ class _AccountLoginSession:
                 return "error", _format_login_error(exc)
 
     def close(self) -> None:
-        # 先从注册表摘掉自己(加锁),再做阻塞式的线程 / loop 收尾(不加锁:
-        # 这里可能要等 5 秒,不该把整张注册表锁住)。
         with _LOGIN_SESSIONS_LOCK:
             if LOGIN_SESSIONS.get(self.account) is self:
                 LOGIN_SESSIONS.pop(self.account, None)
-        # 彻底停掉 client 并清 core 缓存,避免下次同账号登录时拿到绑定旧 loop 的 client
         try:
             if self.thread.is_alive():
-                # 先取消后台二维码轮询任务：它内部会 add_handler / start
-                # dispatcher，等 client 被停掉之后再取消会留下未处理的异常。
                 if self.qr_task is not None and not self.qr_task.done():
                     try:
                         self.loop.call_soon_threadsafe(self.qr_task.cancel)
@@ -661,12 +621,9 @@ class _AccountLoginSession:
                     pass
         finally:
             try:
-                # 走 core 的唯一回收入口，不再直接戳它的私有容器。
                 tg_core.forget_client(self.client.key)
                 self.loop.call_soon_threadsafe(self.loop.stop)
                 self.thread.join(timeout=5)
-                # loop 也要 close：每个登录会话都新建一个，反复登录/重登会持续
-                # 泄漏未关闭的 event loop（Windows 上还各占一个 select 句柄）。
                 if not self.loop.is_closed():
                     self.loop.close()
             except Exception:  # noqa: BLE001
@@ -713,8 +670,6 @@ def close_all_login_sessions() -> List[str]:
         accounts = list(LOGIN_SESSIONS)
         sessions = list(LOGIN_SESSIONS.values())
         LOGIN_SESSIONS.clear()
-    # close() 在锁外做阻塞收尾；它内部会再进 _LOGIN_SESSIONS_LOCK 摘自己，
-    # 而此时注册表已空，`if LOGIN_SESSIONS.get(...) is self` 不成立，天然幂等。
     for session in sessions:
         try:
             session.close()
@@ -771,7 +726,6 @@ def _open_session(account: str, workdir) -> "_AccountLoginSession":
         with _LOGIN_SESSIONS_LOCK:
             LOGIN_SESSIONS[account] = session
     except Exception:  # noqa: BLE001
-        # 登记不上就不能让它变成孤儿。
         session.close()
         raise
     return session
@@ -785,7 +739,6 @@ def send_login_code(account: str, phone: str, workdir) -> Tuple[str, str]:
 
 def resend_login_code(account: str) -> Tuple[str, str]:
     """用 Telegram 指定的下一种方式重发验证码。"""
-    # 不落盘，但仍要按账号名规则校验，避免 HTTP 层把穿越名当成普通 key。
     _account_path(account, pathlib.Path("."))
     prune_login_sessions()
     with _login_lock(account):
@@ -844,7 +797,6 @@ def qr_login_status(account: str) -> Dict[str, Any]:
         }
     status = session.qr_status()
     if status["state"] in {"ok", "error"}:
-        # 这一次响应已经把结果带给前端，前端随后会停止轮询，可以安全回收。
         session.close()
     return status
 
@@ -991,8 +943,6 @@ async def fetch_dialogs(
 ) -> Tuple[bool, str, List[Dict[str, Any]]]:
     """通过指定账号实时获取最近对话，不写入本地缓存。"""
     workdir = pathlib.Path(workdir)
-    # 登录会话会一直握着 <account>.session（含 -journal），不先释放就再开一个
-    # 连接必然 database is locked —— 这正是「刚登录完去获取群组就报错」的成因。
     prune_login_sessions()
     if _release_login_session(account):
         logger.info("获取对话前释放了该账号的登录会话: %s", account)
@@ -1029,11 +979,7 @@ async def logout_account(account: str, workdir) -> str:
     """Log out from Telegram and delete local session files."""
     workdir = pathlib.Path(workdir)
     if not _session_file_usable(account, workdir):
-        # 账号连本地 session 都没有：不存在可登出的登录态。旧实现照样
-        # _new_client(...).connect()，为一个不存在的账号发起真实 Telegram 连接
-        # —— 既是无意义的外联，也会在无网络时把请求拖到超时。
         return f"{account} 未登录或 session 不存在，无需登出"
-    # 登录会话同样握着 session 文件，不释放就登出会撞 database is locked。
     prune_login_sessions()
     _release_login_session(account)
     client = _new_client(account, workdir)
@@ -1041,9 +987,6 @@ async def logout_account(account: str, workdir) -> str:
     try:
         is_authorized = await _connect_with_retry(client)
         if is_authorized:
-            # log_out() 内部走 stop() -> terminate()，而 terminate() 要求
-            # client 已 initialize()；只 connect() 会抛
-            # ConnectionError("Client is already terminated")。
             await client.initialize()
             await client.log_out()
         else:
@@ -1052,16 +995,9 @@ async def logout_account(account: str, workdir) -> str:
         failed = str(exc)
     finally:
         await _release_client(client)
-    # 本地清理放在异常处理之后，而不是 finally：
-    # Telegram 侧登出失败（FloodWait / 断网 / session 被吊销）时，API 会如实
-    # 返回失败，而清理动作此前在 finally 里无条件执行 —— 用户看到「登出失败」
-    # 却发现 session 文件和 users/<id> 缓存已被删光，且没有任何途径撤销。
     if failed is not None:
         raise RuntimeError(f"登出失败: {failed}")
     remove_account_user(account, workdir)
-    # Windows 上 <account>.session 是 SQLite 文件，可能仍被子进程占用，
-    # unlink() 会抛 PermissionError（OSError 不在 server 的 400 捕获集合里，
-    # 会变成 500 + traceback）。
     failures: List[str] = []
     for suffix in (".session", ".session-journal", ".session_string"):
         session_file = _account_path(account, workdir, suffix)

@@ -60,8 +60,6 @@ def _cleanup_processes():
                 proc.wait(timeout=5)
             except Exception:  # noqa: BLE001
                 proc.kill()
-                # kill() 之后仍 wait 不到也不能让 teardown 抛出去：
-                # 那会以「另一个测试失败」的形式掩盖真正的错误。
                 try:
                     proc.wait(timeout=5)
                 except Exception:  # noqa: BLE001
@@ -74,7 +72,6 @@ def _cleanup_processes():
 
 
 def test_default_log_file_name_is_unified():
-    # 主日志文件名固定,所有日志聚合到同一个文件
     assert runner.DEFAULT_LOG_FILE_NAME == "tg-signer.log"
 
 
@@ -114,27 +111,21 @@ def test_stop_releases_the_account_lock_when_kill_does_not_reap(tmp_path):
 
     assert ok is True
     assert "未能确认退出" in message
-    # 关键：注册表项与账号锁都已清理，账号可以重新启动。
     assert key not in runner._PROCESSES
     assert key not in runner._TASK_NAMES
     assert key not in runner._LOCKS
 
 
 def test_process_key_is_per_account():
-    # 展示键不含 workdir（UI 上展示用）
     assert runner.process_key("signer", "mingtian") == "signer:mingtian"
 
 
 def test_process_key_is_scoped_by_workdir(tmp_path):
-    # 不同 workdir 是彼此独立的账号命名空间，注册表键必须带上 workdir，
-    # 否则 WebUI 切目录后新目录里的同名账号会被旧目录的进程挡住。
     a = runner.process_key("signer", "acc", tmp_path / "a")
     b = runner.process_key("signer", "acc", tmp_path / "b")
     assert a != b
     assert a.endswith("signer:acc") and b.endswith("signer:acc")
-    # 同一 workdir 下同名账号仍然共享一个进程
     assert runner.process_key("signer", "acc", tmp_path / "a") == a
-    # 展示层仍然是不带 workdir 的稳定标识
     assert runner.display_key("signer", "acc") == "signer:acc"
 
 
@@ -147,9 +138,6 @@ def test_build_command_signer_single_task(monkeypatch, tmp_path):
     assert cmd[1:4] == ["-m", "tg_signer", "--workdir"]
     assert "--account" in cmd
     assert "--session_dir" in cmd
-    # 子进程日志按 (kind, account) 隔离:不隔离的话 CLI 的 --log-file 默认值是
-    # 相对路径 logs/tg-signer.log,子进程会在自己 cwd 下另建一份 logs/,而
-    # warn.log / error.log 又被所有子进程共享、并发轮转互相截断。
     child_log_dir = tmp_path / "logs" / "signer-acc1"
     assert cmd[cmd.index("--log-dir") + 1] == str(child_log_dir)
     assert cmd[cmd.index("--log-file") + 1] == str(child_log_dir / "tg-signer.log")
@@ -165,13 +153,11 @@ def test_build_command_signer_multiple_tasks(monkeypatch, tmp_path):
 
 def test_build_command_kinds_proxy_and_invalid(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "sys", type("FakeSys", (), {"executable": "py"}))
-    # 单任务: 仍可接受 str,自动包成 list
     assert runner.build_command("automation", "a1", tmp_path, "a")[-3:] == [
         "automation",
         "run",
         "a1",
     ]
-    # 多任务: signer / automation 都要正确拼接
     assert runner.build_command("signer", ["s1", "s2"], tmp_path, "a")[-3:] == [
         "run",
         "s1",
@@ -183,8 +169,6 @@ def test_build_command_kinds_proxy_and_invalid(monkeypatch, tmp_path):
         "a1",
         "a2",
     ]
-    # 代理凭据不进 argv:同机可以用 ps / 任务管理器读到 --proxy 的明文密码,
-    # 所以改由 TG_PROXY 环境变量传给子进程(CLI 的 --proxy 声明了 envvar)。
     cmd = runner.build_command("signer", "s1", tmp_path, "a")
     assert "--proxy" not in cmd
     assert not any("socks5://" in part for part in cmd)
@@ -195,7 +179,6 @@ def test_build_command_kinds_proxy_and_invalid(monkeypatch, tmp_path):
     )
     with pytest.raises(ValueError):
         runner.build_command("unknown", "t", tmp_path, "a")
-    # 空任务列表报错
     with pytest.raises(ValueError):
         runner.build_command("signer", [], tmp_path, "a")
 
@@ -209,9 +192,7 @@ def test_start_then_stop(monkeypatch, tmp_path):
     )
     ok, msg = runner.start("signer", "t1", tmp_path, "acc")
     assert ok, msg
-    # 展示键仍然是不带 workdir 的 "kind:account"
     assert runner.running_tasks().get("signer:acc") is True
-    # account 在 kind 下唯一: 重复 start 同 account 同 kind → 拒绝
     ok_dup, msg_dup = runner.start("signer", "t1", tmp_path, "acc")
     assert not ok_dup
     assert "已在运行" in msg_dup
@@ -334,10 +315,8 @@ def test_same_account_in_two_workdirs_does_not_collide(monkeypatch, tmp_path):
     try:
         ok_a, msg_a = runner.start("signer", "daily", workdir_a, "acc")
         assert ok_a, msg_a
-        # 老实现的键是 "signer:acc"（不含 workdir），B 会直接撞上 A 的进程
         ok_b, msg_b = runner.start("signer", "daily", workdir_b, "acc")
         assert ok_b, f"切换 workdir 后同名账号被旧目录的进程挡住: {msg_b}"
-        # 两个 workdir 的账号锁必须落在各自的目录里
         assert (workdir_a / "acc.lock").exists()
         assert (workdir_b / "acc.lock").exists()
     finally:
@@ -351,8 +330,6 @@ def test_shutdown_all_terminates_tracked_processes(monkeypatch, tmp_path):
         "build_command",
         lambda *a, **k: [sys.executable, "-c", "import time; time.sleep(60)"],
     )
-    # 不同 account 各自一个进程;不同 (kind, account) 进程独立
-    # (同 account 即使不同 kind 也应被账户锁拒绝 —— 已在 test_account_lock_is_per_account 测)
     runner.start("signer", "t1", tmp_path, "acc1")
     runner.start("signer", "t2", tmp_path, "acc2")
     runner.start("automation", "a1", tmp_path, "acc3")
@@ -378,10 +355,8 @@ def test_start_redirects_stdout_stderr_to_child_dir_not_main_log(monkeypatch, tm
     main_log = tmp_path / "logs" / runner.DEFAULT_LOG_FILE_NAME
     stdout_log = runner.child_stdout_log(tmp_path, "signer", "acc")
     marker = "RUNNER_REDIRECT_MARKER_42"
-    # grace 调到 0.3s:子进程先 flush marker 再 sleep 60,grace 期内仍存活
     monkeypatch.setattr(runner.subprocess, "Popen", _REAL_POPEN)
     monkeypatch.setattr(runner, "_STARTUP_GRACE_SECONDS", 0.3)
-    # 子进程脚本:先 flush marker,再长睡,避免被 grace 早退检测捕获
     child_script = (
         "import sys, time; "
         "sys.stdout.write('" + marker + "' + chr(10)); "
@@ -395,7 +370,6 @@ def test_start_redirects_stdout_stderr_to_child_dir_not_main_log(monkeypatch, tm
     ok, msg = runner.start("signer", "t_redir", tmp_path, "acc")
     assert ok, msg
     try:
-        # 等 marker 真正落盘(子进程 flush 后写到 main_log,文件 I/O 略有延迟)
         deadline = time.time() + 10
         while time.time() < deadline:
             if stdout_log.is_file() and marker in stdout_log.read_text(
@@ -406,13 +380,11 @@ def test_start_redirects_stdout_stderr_to_child_dir_not_main_log(monkeypatch, tm
     finally:
         runner.stop("signer", "acc", tmp_path)
 
-    # 子目录文件应存在并包含 marker
     assert stdout_log.is_file(), f"expected stdout log at {stdout_log}"
     content = stdout_log.read_text(encoding="utf-8", errors="ignore")
     assert marker in content, (
         f"stdout was not redirected to child dir; content was:\n{content!r}"
     )
-    # 关键断言:顶层主日志不得被子进程写入(轮转后会写进旧 inode)。
     assert not main_log.exists() or marker not in main_log.read_text(
         encoding="utf-8", errors="ignore"
     ), "子进程 stdout 泄漏进了顶层主日志"
@@ -427,7 +399,6 @@ def test_start_creates_log_dir(tmp_path):
     workdir = tmp_path / "wd"
     workdir.mkdir()
     assert not (workdir / "logs").exists()
-    # 用一个会立即退出的子进程(避免与时间竞争)
     import sys as _sys
 
     import tg_signer.webui.runner as _runner
@@ -446,7 +417,6 @@ def test_start_creates_log_dir(tmp_path):
 def test_start_propagates_file_handle_error(monkeypatch, tmp_path):
     """若打开子进程 stdout 日志失败,start() 应返回失败而非静默丢日志。"""
     log_path = runner.child_stdout_log(tmp_path, "signer", "acc")
-    # 让目录创建后,open() 失败:把 logs/ 弄成文件
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.parent.rmdir()
     log_path.parent.write_text("not a dir", encoding="utf-8")
@@ -459,7 +429,6 @@ def test_start_propagates_file_handle_error(monkeypatch, tmp_path):
     ok, msg = runner.start("signer", "t_handle_err", tmp_path, "acc")
     assert ok is False
     assert "启动失败" in msg
-    # 启动失败 → 不留任何痕迹(包括 lock)
     assert runner.process_key("signer", "acc", tmp_path) not in runner._PROCESSES
     assert runner.process_key("signer", "acc", tmp_path) not in runner._LOCKS
 
@@ -472,7 +441,7 @@ def test_start_closes_log_fp_after_popen(monkeypatch, tmp_path):
         pid = 12345
 
         def poll(self):
-            return None  # 子进程仍在运行(成功路径)
+            return None
 
         def wait(self, timeout=None):
             return 0
@@ -487,7 +456,6 @@ def test_start_closes_log_fp_after_popen(monkeypatch, tmp_path):
 
     ok, msg = runner.start("signer", "t_fd", tmp_path, "acc")
     assert ok, msg
-    # 传给子进程的就是那个日志文件对象,父进程必须在 Popen 后关闭它
     assert captured["stdout"] is not None
     assert captured["stdout"] is captured["stderr"]
     assert captured["stdout"].closed, "父进程日志文件对象未在 Popen 后关闭(fd 泄漏)"
@@ -503,7 +471,7 @@ def test_start_reaps_child_on_early_exit(monkeypatch, tmp_path):
 
     class _FakeChild:
         def poll(self):
-            return 1  # 已退出,exit code 1
+            return 1
 
         def wait(self, timeout=None):
             waited["called"] = True
@@ -519,7 +487,6 @@ def test_start_reaps_child_on_early_exit(monkeypatch, tmp_path):
     assert ok is False
     assert "启动后立即退出" in msg
     assert waited["called"], "早退子进程未被 wait() 收割"
-    # 不应留在 _PROCESSES / _LOCKS 里
     assert runner.process_key("signer", "acc", tmp_path) not in runner._PROCESSES
     assert runner.process_key("signer", "acc", tmp_path) not in runner._LOCKS
 
@@ -536,7 +503,7 @@ def test_start_passes_proxy_via_env_not_argv(monkeypatch, tmp_path):
         pid = 4242
 
         def poll(self):
-            return None  # 仍在运行 -> 成功路径
+            return None
 
         def wait(self, timeout=None):
             return 0
@@ -587,15 +554,9 @@ def test_start_isolates_child_log_dir(monkeypatch, tmp_path):
     assert captured["cmd"][captured["cmd"].index("--log-file") + 1] == str(
         child_log_dir / runner.DEFAULT_LOG_FILE_NAME
     )
-    # 子进程 stdout 也隔离在同一个子目录;顶层主日志留给主进程自己的 handler。
     assert runner.child_stdout_log(tmp_path, "automation", "acc").is_file()
     assert not (tmp_path / "logs" / runner.DEFAULT_LOG_FILE_NAME).exists()
     runner._forget(runner.process_key("automation", "acc", tmp_path))
-
-
-# ---------------------------------------------------------------------------
-# 已退出子进程的清理 / Popen 失败 / 启动宽限期内的 stop
-# ---------------------------------------------------------------------------
 
 
 def test_start_after_child_exited_by_itself_releases_stale_lock(monkeypatch, tmp_path):
@@ -616,7 +577,6 @@ def test_start_after_child_exited_by_itself_releases_stale_lock(monkeypatch, tmp
     ok, msg = runner.start("signer", "t_stale", tmp_path, "acc")
     assert ok, msg
     key = runner.process_key("signer", "acc", tmp_path)
-    # 子进程自己退出；没有任何人 poll / stop 过它。
     runner._PROCESSES[key].wait(timeout=15)
     assert runner._PROCESSES[key].poll() is not None
     assert key in runner._LOCKS
@@ -651,7 +611,6 @@ def test_start_popen_value_error_releases_account_lock(tmp_path):
     assert runner.process_key("signer", "acc", tmp_path) not in runner._LOCKS
     assert runner.process_key("signer", "acc", tmp_path) not in runner._PROCESSES
 
-    # 锁必须真的释放了：同一个进程再抢一次必须成功。
     lock = runner._acquire_account_lock(tmp_path, "acc")
     lock.release()
 
@@ -801,10 +760,8 @@ def test_running_queries_can_be_scoped_to_one_workdir(monkeypatch, tmp_path):
     try:
         assert runner.running_tasks(workdir_a) == {"signer:acc": True}
         assert runner.running_task_names(workdir_a) == {"signer:acc": ["daily"]}
-        # 另一个目录：什么都不该有
         assert runner.running_tasks(workdir_b) == {}
         assert runner.running_task_names(workdir_b) == {}
-        # 不传 workdir 仍是全量语义（关机清理等调用方要的就是这个）
         assert runner.running_tasks() == {"signer:acc": True}
         assert runner.running_task_names() == {"signer:acc": ["daily"]}
     finally:

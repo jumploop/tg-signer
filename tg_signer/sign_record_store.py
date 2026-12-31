@@ -29,16 +29,12 @@ class MigrationSummary:
     migrated_records: int = 0
     removed_files: int = 0
     skipped_files: list[Path] = field(default_factory=list)
-    # 已成功迁移、但源文件删不掉的文件（Windows 上被别的进程短暂占用）。
-    # 这不是「迁移失败」——记录已经落库了，只是 JSON 副本还在，需要如实告知。
     undeleted_files: list[tuple[Path, str]] = field(default_factory=list)
 
 
 class SignRecordStore:
     DB_FILENAME = "data.sqlite3"
     SCHEMA_VERSION = 1
-    # sqlite3 默认只等 5s 就抛 `database is locked`;WebUI 进程与多个任务子进程
-    # 会同时读写同一份 data.sqlite3,冷启动建 schema 时这点时间远远不够。
     BUSY_TIMEOUT_SECONDS = 30.0
 
     def __init__(self, workdir: str | Path):
@@ -133,12 +129,6 @@ class SignRecordStore:
             for sign_date, signed_at in items
         ]
         before = conn.total_changes
-        # ON CONFLICT 上加 WHERE 是有意为之：**只有更新的记录才覆盖旧值**。
-        # 原来是无条件 DO UPDATE，于是 legacy JSON 永远压过运行期写入：把
-        # `migrate-sign-records`（升级后的清理步骤，且默认保留 JSON 文件，
-        # 用户会反复跑）跑一遍，就会把重叠的那些天改写成 JSON 里的旧时间戳、
-        # 把 account 抹成 NULL、source 从 runtime 翻成 json_migrated ——
-        # WebUI 记录页与 list-sign-records 于是丢掉多账号归属和精确签到时刻。
         conn.executemany(
             """
             INSERT INTO sign_records (
@@ -157,10 +147,6 @@ class SignRecordStore:
             """,
             rows,
         )
-        # 返回**实际写入/更新**的行数，而不是交给 executemany 的行数。
-        # 旧实现返回 len(rows)：对一份已经迁移过的数据再跑一次
-        # `migrate-sign-records`，仍会报「迁移记录数 1」，而数据库里那条记录
-        # 早就是最新值了 —— 用户没法据此判断「是不是都迁完了」。
         return conn.total_changes - before
 
     def upsert_record(
@@ -312,12 +298,6 @@ class SignRecordStore:
         if not signs_dir.is_dir():
             return summary
 
-        # 先把所有行写进库并 commit，最后才删源文件。
-        # 原来 unlink() 排在循环里、commit() 排在循环之后：`with conn` 在异常时
-        # 会回滚，于是「第一个文件已 unlink → 后面某个文件处理时抛异常」的结果是
-        # **源文件已被删除、写入的行又被回滚** —— 记录两边都不存在，且没有备份。
-        # 实测（Windows 上文件被 WebUI/编辑器/杀软短暂占用是家常便饭）：
-        # 3 个文件迁移到第 3 个时抛 PermissionError，a/b 的文件没了、行也没了。
         migrated_paths: list[Path] = []
         with self._connection() as conn:
             for path in sorted(signs_dir.rglob("sign_record.json")):
@@ -330,11 +310,6 @@ class SignRecordStore:
                 task_name, user_id = resolved
                 records = self.load_json_records(path)
                 if not records:
-                    # 读不出来（截断 / 半写 / 手工改坏 / 根本不是对象）时
-                    # load_json_records 返回 {}。原来这里直接 continue，既不计入
-                    # skipped_files 也删除（若 --delete-json），CLI 于是打印
-                    # 「迁移 0 条」而没有任何告警 —— 用户以为迁移干净了，
-                    # 这些记录其实永远不会被迁移，也永远不会被告知。
                     if path.is_file():
                         summary.skipped_files.append(path)
                     continue
@@ -351,11 +326,7 @@ class SignRecordStore:
                 summary.migrated_files += 1
                 summary.migrated_records += count
                 migrated_paths.append(path)
-            # _connection() 的 with 退出即提交，且先于下面的删除 —— 记录落库
-            # 成功，删除源文件才是安全的。
 
-        # 删源文件失败不能让整个迁移「看起来失败」——记录已经安全落库了。
-        # 这里如实报告，而不是抛异常让用户以为数据丢了。
         for path in migrated_paths:
             if not remove_files:
                 continue
@@ -379,8 +350,6 @@ class SignRecordStore:
         if len(relative_parts) >= 3:
             return relative_parts[0], relative_parts[1]
         if len(relative_parts) == 2:
-            # Older layouts used signs/<task>/sign_record.json without a user_id
-            # segment, so we need an explicit override or a single known user.
             user_id = legacy_user_id or self._infer_single_user_id()
             if user_id:
                 return relative_parts[0], user_id

@@ -4,7 +4,6 @@ import { fileURLToPath, URL } from 'node:url'
 
 export default defineConfig({
   plugins: [vue()],
-  // Avoid esbuild's >1 MB temporary-file deletion race on Windows.
   esbuild: false,
   base: '/',
   build: {

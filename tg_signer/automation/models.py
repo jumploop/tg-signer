@@ -15,8 +15,6 @@ if TYPE_CHECKING:
 
     from .engine import UserAutomation
 
-# 状态文件「读不了」（被占用/权限不足）时的短暂重试次数与间隔。
-# 这类情况几乎都是暂时性的，值得等一下再试，而不是立刻丢数据。
 _STATE_READ_RETRIES = 3
 _STATE_READ_RETRY_SECONDS = 0.2
 
@@ -43,8 +41,6 @@ class AutomationContext:
     logger: logging.Logger
     worker: "UserAutomation"
     workdir: Path
-    # store_state(keys=[...]) 通过它声明「规则结束时只回写这些变量」；
-    # None 表示回写全部 ctx.vars（默认契约）。
     persist_vars: Optional[Dict[str, Any]] = None
 
     def log(self, msg: str, level: str = "INFO") -> None:
@@ -70,15 +66,6 @@ class RuleStateStore:
                 data = json.load(fp)
             self._validate_shape(data)
         except OSError as exc:
-            # 「读不了」和「内容坏了」必须分开处理。
-            # PermissionError 是 OSError 子类，而它几乎总是**暂时性**的：
-            # 杀软/勒索防护正在扫描、OneDrive/Dropbox 正在按需下载占位文件、
-            # 同一任务的另一个 automation 进程正持有句柄、workdir 在网络盘上。
-            # 旧实现把它当成损坏：先把真实的 state.json 改名成 .corrupt-<ts>
-            # （备份不会自动恢复），再以空状态继续 —— 而下一次 save() 就把空
-            # buckets 写回去，用户的计数器/余额/去重键全部不可恢复地丢失，
-            # 所有 interval 定时器还会立刻重新触发。
-            # 这里改为短暂重试，仍失败就抛出，让用户看到真实原因而不是丢数据。
             for _ in range(_STATE_READ_RETRIES):
                 time.sleep(_STATE_READ_RETRY_SECONDS)
                 try:
@@ -94,9 +81,6 @@ class RuleStateStore:
                     "已保留原文件、未做任何写入；请关闭占用该文件的程序后重试。"
                 ) from exc
         except (ValueError, TypeError) as exc:
-            # 这里才是真的坏了：JSONDecodeError / UnicodeDecodeError 都是
-            # ValueError 子类，形状错误（根不是 dict、rules 不是 dict 等）由
-            # _validate_shape 显式抛 ValueError。
             self.logger.warning(
                 f"状态文件已损坏: {self.path} ({exc}),已备份为 .corrupt-<ts> 并以空状态继续"
             )
@@ -109,7 +93,6 @@ class RuleStateStore:
                 self.logger.warning(f"备份损坏状态文件失败: {backup_exc}")
             self._data = {"rules": {}}
             return
-        # 形状合法但缺字段时也要补齐,保证后续访问器永远拿到 {"rules": {...}}。
         data.setdefault("rules", {})
         self._data = data
         self.logger.debug(
@@ -143,11 +126,6 @@ class RuleStateStore:
                     raise ValueError(
                         f"状态文件 rules.{rule_id}.triggers.{trigger_id} 必须是对象"
                     )
-                # 叶子值也必须校验:只查容器的话 {"next_run_at": 1735689600}
-                # (手改或旧版本写出)会被当成合法状态放行,随后
-                # datetime.fromisoformat(int) 抛的是 TypeError 而不是
-                # ValueError,会逃出 get_trigger_next_run 的捕获、每秒打断一次
-                # 整个 _tick_timers —— 该配置里所有 timer 规则随之静默停摆。
                 for leaf in ("next_run_at", "last_run_at"):
                     value = state.get(leaf)
                     if value is not None and not isinstance(value, str):
@@ -175,7 +153,6 @@ class RuleStateStore:
         return str(value)
 
     def save(self, force: bool = False) -> None:
-        # 无变更时跳过落盘，减少频繁 IO。
         if not self._dirty and not force:
             self.logger.debug("状态未变化，跳过写入: %s", self.path)
             return
@@ -192,7 +169,6 @@ class RuleStateStore:
         self.logger.debug("状态文件写入完成: %s", self.path)
 
     def _rule_bucket(self, rule_id: str) -> Dict[str, Any]:
-        # 结构：rules.<rule_id>.{vars,triggers}
         rules = self._data.setdefault("rules", {})
         return rules.setdefault(rule_id, {"vars": {}, "triggers": {}})
 
@@ -216,8 +192,6 @@ class RuleStateStore:
             return None
         try:
             return datetime.fromisoformat(raw)
-        # fromisoformat 只接受 str:传进非字符串抛的是 TypeError。必须一并捕获,
-        # 否则单个坏 trigger 会让 _tick_timers 每秒炸一次,拖垮同配置的其它规则。
         except (TypeError, ValueError):
             return None
 

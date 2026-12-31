@@ -26,7 +26,6 @@ def _make_signer_with_chat(tmp_path):
 
 def test_negative_random_seconds_is_reasked(monkeypatch, tmp_path):
     signer = _make_signer_with_chat(tmp_path)
-    # ask_one → 继续配置?(n) → sign_at(默认) → random_seconds(-5) → random_seconds(30)
     inputs = iter(["n", "", "-5", "30"])
     monkeypatch.setattr(UserSigner, "ask_one", lambda self: self._dummy_chat)
     monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))

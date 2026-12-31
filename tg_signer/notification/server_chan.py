@@ -47,8 +47,6 @@ async def sc_send(sendkey, title, desp=""):
             ) from exc
     if not 200 <= status < 300:
         raise RuntimeError(f"Server酱返回 HTTP {status}: {body[:200]}")
-    # Server酱把业务错误放在响应体的 code 字段里，且 HTTP 仍是 200。
-    # 只在 code 是数字时才判定，避免误伤其它形状的响应。
     code = result.get("code") if isinstance(result, dict) else None
     if isinstance(code, int) and not isinstance(code, bool) and code != 0:
         message = result.get("message", "")

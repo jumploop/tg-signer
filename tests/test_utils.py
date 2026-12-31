@@ -117,11 +117,6 @@ def test_get_local_timezone_uses_python_local_timezone(monkeypatch):
     assert utils._get_local_timezone() is expected
 
 
-# ---------------------------------------------------------------------------
-# resolve_under / resolve_log_under：外部字符串 → 受限路径的唯一入口
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "name",
     [
@@ -158,19 +153,12 @@ def test_resolve_under_appends_suffix(tmp_path):
     assert utils.resolve_under(tmp_path, "acc", suffix=".lock") == tmp_path / "acc.lock"
 
 
-# ---------------------------------------------------------------------------
-# restrict_file_permissions：凭据文件权限收紧
-# ---------------------------------------------------------------------------
-
-
 def test_restrict_file_permissions_chmods_on_posix(tmp_path, monkeypatch):
     target = tmp_path / "acc.session_string"
     target.write_text("secret", encoding="utf-8")
     recorded = []
 
     def fake_chmod(path, mode):
-        # 不要在此处 pathlib.Path(path) 重新包装：本用例把全局 os.name 改成了
-        # "posix"，pathlib 会据此构造 PosixPath，与 WindowsPath 的 target 不相等。
         recorded.append((path, mode))
 
     monkeypatch.setattr(utils.os, "name", "posix")
@@ -243,11 +231,6 @@ def test_write_text_atomic_writes_new_content(tmp_path):
     assert target.read_text(encoding="utf-8") == "rules: []\n"
 
 
-# ---------------------------------------------------------------------------
-# safe_regex_search：配置正则的边界护栏
-# ---------------------------------------------------------------------------
-
-
 def test_safe_regex_search_matches_like_re_search():
     match = utils.safe_regex_search(r"code:(\d+)", "your code:42 ok")
     assert match is not None
@@ -295,7 +278,6 @@ def test_safe_regex_search_rejects_none_subject():
         r"(?:x+)*",
         r"(a+)*",
         r"((a+)+)+",
-        # 多包一层括号不得绕过：这些与上面的形态语义等价
         r"((a+))+$",
         r"(?:(a+))+$",
         r"(((a+)))+$",
@@ -312,8 +294,6 @@ def test_safe_regex_search_rejects_nested_unbounded_quantifiers(pattern):
 @pytest.mark.parametrize(
     "pattern",
     [
-        # `)` 后没有量词时,组内的无上限量词必须继承给父组,否则
-        # `((a+))+$` 会绕开 `(a+)+$` 的拦截。
         r"((a+))+$",
         r"(?:(a+))+$",
         r"(((a+)))+$",

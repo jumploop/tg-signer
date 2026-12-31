@@ -132,11 +132,10 @@ class TestSignConfigV2ToCurrent:
             random_seconds=300,
         )
 
-        # 通过 V2 的 load 方法触发转换
         v3_config = SignConfigV2.to_current(v1_config)
 
         assert isinstance(v3_config, SignConfigV3)
-        assert v3_config.sign_at == "08:00:00"  # time 对象被转换为字符串
+        assert v3_config.sign_at == "08:00:00"
         assert v3_config.random_seconds == 300
         assert len(v3_config.chats) == 1
         assert v3_config.chats[0].chat_id == 123

@@ -26,8 +26,6 @@ api.interceptors.response.use(
   }
 )
 
-// 后端不可用时，静态服务器可能把 HTML 回退页当作 200 响应返回。
-// 这些守卫保证接口返回异常结构时页面不会因 .filter/.map 崩溃。
 export function asArray(value) {
   return Array.isArray(value) ? value : []
 }
@@ -43,7 +41,6 @@ export function errMsg(error) {
   )
 }
 
-// 列表页统一的「拉取 → 校验结构 → 报错」三步式。
 export function useList(url, errorText) {
   const list = ref([])
   const loading = ref(false)
@@ -75,7 +72,6 @@ export async function checkAuth() {
 export async function login(code) {
   const { data } = await api.post('/api/auth/login', { code })
   if (data.ok) {
-    // 授权码即令牌：后端按 Bearer 头比对环境变量中的授权码。
     localStorage.setItem(TOKEN_KEY, code)
   }
   return data
@@ -89,8 +85,6 @@ export function hasToken() {
   return Boolean(localStorage.getItem(TOKEN_KEY))
 }
 
-// navigator.clipboard 只在安全上下文（HTTPS 或 localhost）可用，
-// 通过局域网 IP 以 HTTP 访问 WebUI 时它是 undefined，需要退回 execCommand。
 export async function copyText(text) {
   const value = String(text)
   if (window.isSecureContext && navigator.clipboard) {

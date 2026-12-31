@@ -38,7 +38,7 @@ class ConfigKindMeta:
 
     cfg_cls: type[BaseJSONConfig]
     name_prefix: str
-    dir_name: Optional[str] = None  # None 表示不走 <workdir>/<dir>/<name>/ 布局
+    dir_name: Optional[str] = None
 
 
 CONFIG_KINDS: dict[NameGenKind, ConfigKindMeta] = {
@@ -47,13 +47,9 @@ CONFIG_KINDS: dict[NameGenKind, ConfigKindMeta] = {
 }
 
 DEFAULT_WORKDIR = Path(os.environ.get("TG_SIGNER_WORKDIR", ".signer"))
-# 允许 WebUI 切换工作目录的根白名单(多个根用 os.pathsep 分隔)。未设置时
-# 只允许初始工作目录的父目录 —— 否则 POST /api/state 既是一个任意目录创建
-# 原语,也会让「插件加载」指向非预期的 <workdir>/handlers/*.py。
 WORKDIR_ROOTS_ENV = "TG_SIGNER_WEBUI_WORKDIR_ROOTS"
 LOG_DIR = Path("logs")
 DEFAULT_LOG_FILE = LOG_DIR / "tg-signer.log"
-# 与 tg_signer.webui.runner.DEFAULT_LOG_FILE_NAME 保持一致,统一主日志文件名
 LOG_FILE_NAME = DEFAULT_LOG_FILE.name
 
 
@@ -85,10 +81,6 @@ def get_workdir(workdir: Optional[Path | str] = None, *, create: bool = True) ->
     base = Path(workdir) if workdir else DEFAULT_WORKDIR
     if create:
         base.mkdir(parents=True, exist_ok=True)
-    # 必须返回绝对路径。DEFAULT_WORKDIR 默认是相对的 ``.signer``，若原样返回，
-    # UIState.log_path 就是 ``.signer/logs/tg-signer.log``：日志接口把它当作
-    # 「相对 logs/ 根目录」再次拼接，resolve_log_under() 必然判定越界，/api/logs
-    # 与 /api/logs/files 往返一次就全部 400 —— 表现为「日志文件有内容但页面空白」。
     return base.resolve()
 
 
@@ -104,7 +96,7 @@ def uses_dir_layout(kind: str) -> bool:
 
 def _config_root(kind: ConfigKind, workdir: Optional[Path | str]) -> Path:
     meta = CONFIG_KINDS[kind]
-    if meta.dir_name is None:  # automation 走 automations/ 之外的自有布局
+    if meta.dir_name is None:
         raise ValueError(f"{kind} 不按目录布局存储配置")
     return get_workdir(workdir) / meta.dir_name
 
@@ -125,10 +117,6 @@ def _automation_dir(name: str, workdir: Optional[Path | str]) -> Path:
     return resolve_under(_automation_root(workdir), name)
 
 
-# 配置读写的进程内互斥锁。
-# Windows 上 os.replace 要求目标文件没有未共享删除的打开句柄,而本模块读配置
-# 用的 open(path, "r") 不共享删除;不加这把锁,一个正在读配置的线程就能让
-# 并发的保存直接 WinError 5 失败(实测)。
 _CONFIG_LOCK = threading.Lock()
 
 
@@ -179,7 +167,6 @@ def list_task_names(
     root = _config_root(kind, workdir)
     if not root.is_dir():
         return []
-    # 只列出真正存在 config.json 的配置;已删除配置残留的目录不算配置。
     return sorted(
         p.name for p in root.iterdir() if p.is_dir() and (p / "config.json").is_file()
     )
@@ -210,16 +197,12 @@ def resolve_automation_config_file(
     )
 
 
-# YAML/JSON 读取与 CLI 引擎共用一份实现（config.read_automation_config_payload）。
-
-
 def load_automation_config(
     name: str, workdir: Optional[Path | str] = None
 ) -> ConfigEntry:
     config_file = resolve_automation_config_file(name, workdir)
     if config_file is None:
         raise FileNotFoundError(f"配置不存在: {_automation_dir(name, workdir)}")
-    # 与 _write_json_atomic 共用锁:读期间不与 os.replace 抢同一个文件句柄。
     with _CONFIG_LOCK:
         payload = read_automation_config_payload(config_file)
     cfg, from_old, err = AutomationConfig.load_checked(payload)
@@ -255,8 +238,6 @@ def _remove_config_dir(directory: Path) -> None:
 
 
 def delete_automation_config(name: str, workdir: Optional[Path | str] = None) -> Path:
-    # resolve_automation_config_file 内部已做路径校验,非法名称在这里就会抛错,
-    # 不会走到下面的 rmtree。
     config_file = resolve_automation_config_file(name, workdir)
     if config_file is None:
         raise FileNotFoundError(f"配置不存在: {_automation_dir(name, workdir)}")
@@ -297,19 +278,12 @@ def load_config(
     if not config_file.is_file():
         raise FileNotFoundError(f"配置不存在: {config_file}")
     cfg_cls = CONFIG_KINDS[kind].cfg_cls
-    # 与 _write_json_atomic 共用锁:读期间不与 os.replace 抢同一个文件句柄。
     with _CONFIG_LOCK:
         with open(config_file, "r", encoding="utf-8") as fp:
             raw = json.load(fp)
     cfg, from_old, err = cfg_cls.load_checked(raw)
     if cfg is None:
         raise ValueError(f"无法解析配置: {config_file}（{err or '未知原因'}）")
-    # 注意:这里只把 from_old 放进返回值,**不在读路径上回写磁盘**。
-    # 原来此处直接 save_config(...),导致一次纯读操作产生写副作用:只读挂载 /
-    # 无写权限时明明读成功却抛 OSError,列表页与「打开配置」整个 500;而且每次读
-    # 都截断重写一次配置文件,把并发读撞上「半个文件」的概率放大。迁移落盘交给
-    # 用户显式保存时完成 —— 这既与 load_automation_config 一致,也与前端提示
-    # 文案「保存时将写入新格式」一致。
     return _config_entry(name, config_file, cfg, from_old)
 
 
@@ -332,9 +306,6 @@ def delete_config(
     config_file = _config_path(kind, name, workdir)
     if not config_file.exists():
         raise FileNotFoundError(f"配置不存在: {config_file}")
-    # 删除整个配置目录(连同遗留 sign_record.json 等),保证删除后不再残留。
-    # 签到记录主存储是 SQLite(data.sqlite3),不受影响。
-    # 失败必须抛出，不能静默忽略：否则接口会谎报「已删除」。
     _remove_config_dir(config_file.parent)
     return config_file
 
@@ -360,16 +331,11 @@ def load_user_infos(workdir: Optional[Path | str] = None) -> List[UserInfo]:
         if not me_file.is_file():
             continue
         data = _read_json_or_none(me_file)
-        # me.json 里是合法 JSON 但不是对象时（手改成 null / []），下游按 dict
-        # 取字段会 AttributeError / TypeError，把 /api/chats 打成 500。
-        # 与 latest_chats.json 的非数组守卫同理：跳过该条目。
         if not isinstance(data, dict):
             continue
 
         chats_file = user_dir / "latest_chats.json"
         latest_chats = _read_json_or_none(chats_file) if chats_file.is_file() else []
-        # 文件内容不保证是数组（手改过、或被截断成对象），下游按 list 迭代，
-        # 直接透传会让 /api/chats 抛 TypeError 变 500。
         if not isinstance(latest_chats, list):
             latest_chats = []
 
@@ -413,8 +379,6 @@ def load_sign_records(workdir: Optional[Path | str] = None) -> List[SignRecord]:
         try:
             groups = store.list_record_groups()
         except sqlite3.Error as exc:
-            # data.sqlite3 损坏（「file is not a database」）或被长时间锁住时，
-            # 记录页不应该整个 500：退化成「只展示 JSON 记录」。
             logger.warning("读取 SQLite 签到记录失败，仅展示 JSON 记录: %s", exc)
             groups = []
         for group in groups:
@@ -440,14 +404,8 @@ def load_sign_records(workdir: Optional[Path | str] = None) -> List[SignRecord]:
             continue
         task, user_id = _record_dedup_key(record_file, signs_dir, store)
         key = (task, user_id)
-        # Prefer the migrated SQLite rows when both sources exist so the same
-        # task/user pair does not appear twice in the UI.
         if key in existing_keys:
             continue
-        # JSON 记录也必须登记回集合：两种 legacy 布局
-        # (signs/<task>/sign_record.json 与 signs/<task>/<user_id>/sign_record.json)
-        # 解析出同一个 key 时，原实现会把两条都 append 出来，记录页出现同一
-        # task/user 的重复行，且各自只带着一半的历史。
         existing_keys.add(key)
         items: Iterable[Tuple[str, str]] = (
             data.items() if isinstance(data, dict) else []
@@ -485,19 +443,10 @@ def list_log_files(log_dir: Optional[Path | str] = None) -> List[Path]:
     base = Path(log_dir) if log_dir else LOG_DIR
     if not base.is_dir():
         return []
-    # 必须递归:``webui/runner.py`` 把每个任务的子进程日志写到
-    # ``<workdir>/logs/<kind>-<account>/tg-signer.log``(每个子进程独立
-    # RotatingFileHandler,否则多个 handler 会互相截断同一个文件)。原来的
-    # ``glob("*.log")`` 只看顶层,于是所有真正有内容的任务日志都列不出来,
-    # 日志页只剩一个 0 字节的 ``tg-signer.log`` 顶着,表现为「整页空白」。
     files = [
         p for p in base.rglob("*.log") if p.is_file() and _is_readable_log(base, p)
     ]
 
-    # 排序即「默认选中项」:非空的排前面,同级按 mtime 倒序,于是 ``files[0]``
-    # 就是最值得先看的那个。顶层 ``tg-signer.log`` 只有在 WebUI「运行」页启动过
-    # 任务后才有内容(靠 stdout 重定向写入),纯 CLI 签到时它是 0 字节 —— 按文件名
-    # 排序会正好把它排到中间并被选成默认值,于是页面显示「暂无日志内容」。
     def _rank(path: Path) -> tuple:
         try:
             stat = path.stat()
@@ -524,9 +473,6 @@ def _resolve_log_path(
     """
     root = Path(log_dir) if log_dir else LOG_DIR
     if not log_path:
-        # 顶层 tg-signer.log 靠 stdout 重定向写入，纯 CLI 签到时是 0 字节；
-        # 直接默认到它就是「日志页整页空白」。改为回退到 list_log_files() 的
-        # 首个（非空 + 最新），没有任何日志文件时才回到主日志名。
         files = list_log_files(root)
         return files[0] if files else root / DEFAULT_LOG_FILE.name
     return resolve_log_under(root, log_path)
@@ -589,8 +535,6 @@ class UIState:
         self, workdir: Optional[Path | str] = None, *, create: bool = True
     ) -> None:
         self.workdir: Path = get_workdir(workdir or DEFAULT_WORKDIR, create=create)
-        # 统一主日志:<workdir>/logs/<LOG_FILE_NAME>;任务子进程的日志隔离在
-        # logs/<kind>-<account>/,不写这里。
         self.log_path: Path = self.workdir / "logs" / LOG_FILE_NAME
         self._initial_workdir = self.workdir.resolve()
 
@@ -620,8 +564,6 @@ class UIState:
     def set_workdir(self, path_str: str) -> None:
         candidate = Path(path_str).expanduser()
         absolute = candidate if candidate.is_absolute() else Path.cwd() / candidate
-        # 先校验再 mkdir:否则越界路径会先被创建出来,构成目录创建原语。
-        # 用 resolve() 后的路径做包含性判断,顺带挡掉指向根之外的软链。
         self._check_workdir(absolute.resolve())
         self._apply_workdir(candidate)
 
@@ -639,9 +581,6 @@ class UIState:
         self._initial_workdir = self.workdir.resolve()
 
 
-# configure_logger 会先 clear() 全局 logger 的 handlers 再重建,而 WebUI 的
-# 请求线程随时可能正在写日志(handler 被清空的瞬间记录会掉进 lastResort)。
-# 串行化配置动作,避免和正在输出的线程抢同一个 logger。
 _logger_setup_lock = threading.Lock()
 
 

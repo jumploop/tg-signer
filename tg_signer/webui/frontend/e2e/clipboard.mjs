@@ -1,14 +1,3 @@
-/**
- * 复制功能回归测试。
- *
- * 背景：navigator.clipboard 只在安全上下文（HTTPS / localhost）存在。通过局域网
- * IP 以 HTTP 访问 WebUI 时它是 undefined，直接调用 writeText 会抛 TypeError，
- * 表现为「复制失败，请手动复制」。api.js 的 copyText() 为此提供 execCommand
- * 降级路径，这里同时覆盖两条分支。
- *
- * 不依赖 Python：用内置静态服务托管已构建的 static/，并对 /api/* 返回桩数据。
- * 运行：npm run test:e2e
- */
 import { startServer } from './harness.mjs'
 
 import { chromium } from 'playwright-core'
@@ -29,7 +18,6 @@ const STUB_API = {
   ],
 }
 
-// 记录两条复制路径各自收到的文本，用来断言走的是哪条分支。
 function initScript(secureContext) {
   const clipboard =
     secureContext
@@ -94,7 +82,6 @@ async function run() {
       await button.waitFor({ state: 'visible', timeout: 15000 })
       await button.click()
 
-      // 页面上可能同时挂着「已读取缓存」等旧提示，这里只认带「已复制」的那条。
       const toast = page.locator('.el-message', { hasText: '已复制' })
       await toast.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
       const toastText = (await toast.first().textContent().catch(() => null)) ?? null

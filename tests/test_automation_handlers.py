@@ -40,7 +40,6 @@ class DummyWorker:
         return self.ai_tools
 
     async def _call_telegram_api(self, operation, call, *, retry_on_floodwait=True):
-        # 测试桩:直接调 call 并返回,不做限流/FloodWait
         return await call()
 
 
@@ -136,7 +135,6 @@ async def test_extract_regex_default_var_is_referenceable(tmp_path):
     assert "1" not in ctx.vars, "仍写入了无法引用的数字变量名"
     var = handlers_mod._EXTRACT_REGEX_DEFAULT_VAR
     assert ctx.vars[var] == "42"
-    # 这个名字必须真的能在模板里取到（这正是旧行为拿不到的部分）
     assert render_template(f"剩 {{{var}}} 分钟", _render_event(), ctx) == "剩 42 分钟"
     assert any(level == "WARNING" for level, _msg in recorded)
 
@@ -425,11 +423,6 @@ def test_blacklist_filter_skips_bad_keyword_without_crashing(tmp_path):
     assert result == "continue"
 
 
-# ---------------------------------------------------------------------------
-# P2 修复:模板取值收敛(禁止 dunder 属性链 / 下标)+ 配置正则的边界护栏
-# ---------------------------------------------------------------------------
-
-
 def _render_ctx(tmp_path):
     state = RuleStateStore(tmp_path / "state.json", logging.getLogger("test"))
     return AutomationContext(
@@ -557,11 +550,6 @@ async def test_blacklist_filter_skips_invalid_regex(tmp_path):
     assert result == "continue"
 
 
-# ---------------------------------------------------------------------------
-# B8: external_forward 单个目标失败不得中断其余目标
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_external_forward_continues_after_target_failure(tmp_path, monkeypatch):
     """第一个目标抛异常时，第二个目标仍要收到转发。"""
@@ -596,31 +584,19 @@ async def test_external_forward_continues_after_target_failure(tmp_path, monkeyp
     assert sent == ["http://127.0.0.1:1/hook"]
 
 
-# ---------------------------------------------------------------------------
-# B9: blacklist_filter 的 keywords 裸字符串不得被逐字符拆分
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_blacklist_filter_string_keyword_is_not_split(tmp_path):
     ctx = _render_ctx(tmp_path)
 
-    # "abcd" 必须整体作为一个关键词：文本 "abc" 不含 "abcd" → 不拦截。
     result = await blacklist_filter(
         _render_event(text="abc"), ctx, {"keywords": "abcd"}
     )
     assert result == "continue"
 
-    # 列表形式照旧生效。
     result = await blacklist_filter(
         _render_event(text="abcd"), ctx, {"keywords": ["abcd"]}
     )
     assert result == "stop"
-
-
-# ---------------------------------------------------------------------------
-# B10: include_current 不得把当前消息重复拼进 prompt
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -680,11 +656,6 @@ async def test_include_current_marks_message_missing_from_history(tmp_path):
     assert "[current] 当前消息" in query
 
 
-# ---------------------------------------------------------------------------
-# 静默失效 / 失败开放 类修复
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_blacklist_filter_missing_source_vars_fails_closed(tmp_path):
     """``source_var`` 指向不存在的变量时必须失败关闭，不能放行。
@@ -730,10 +701,8 @@ async def test_store_state_does_not_persist_none_for_absent_keys(tmp_path):
     )
 
     assert "not_produced_yet" not in ctx.vars, "未产生的键被凭空创建成 None"
-    # 引擎正是按 ctx.persist_vars 回写，落盘的也只能是已产生的那个键
     assert ctx.persist_vars == {"produced": "有值"}
 
-    # 真正落到 state.json 里的内容同样不能出现 null
     ctx.state.save()
     on_disk = json.loads(ctx.state.path.read_text(encoding="utf-8"))
     assert None not in on_disk["rules"]["r1"].values(), (

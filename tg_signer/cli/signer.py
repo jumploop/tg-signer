@@ -24,7 +24,6 @@ class AliasedGroup(click.Group):
             return super().get_command(ctx, cmd_name)
 
     def resolve_command(self, ctx, args):
-        # always return the full command name
         _, cmd, args = super().resolve_command(ctx, args)
         return cmd.name, cmd, args
 
@@ -125,7 +124,6 @@ def dialogs_limit(ctx, folder, num_of_dialogs):
 
 
 def run_worker(worker, coroutine):
-    # 返回协程结果:run_once 靠它判断本轮签到是否成功。
     try:
         return worker.app_run(coroutine)
     except ChatFolderError as exc:
@@ -133,10 +131,6 @@ def run_worker(worker, coroutine):
 
 
 def run_coroutines(loop, coroutines):
-    # 兄弟任务必须一起收场：gather 只抛第一个异常时，其余协程仍在后台跑着
-    # （loop 随后被 close()，它们要么被 RuntimeWarning 静默丢弃，要么在
-    # 半应用状态上继续发消息）。所以整体 cancel + 回收，并把异常转成
-    # ClickException，而不是让裸 traceback 打穿 CLI。
     tasks = [asyncio.ensure_future(coro, loop=loop) for coro in coroutines]
     try:
         return loop.run_until_complete(asyncio.gather(*tasks))
@@ -146,7 +140,6 @@ def run_coroutines(loop, coroutines):
         loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
         raise click.ClickException("任务已被取消") from exc
     except ChatFolderError as exc:
-        # 兄弟任务同样必须先 cancel 收场,理由同上面的 CancelledError 分支。
         for task in tasks:
             task.cancel()
         loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
@@ -185,8 +178,6 @@ def run_in_new_loop(build_coroutines):
 )
 @click.option(
     "--log-file",
-    # 不给默认值: 让 configure_logger 用实际 --log-dir 拼出 <log_dir>/tg-signer.log,
-    # 否则改了 --log-dir 后日志仍被写进硬编码的 logs/。
     type=click.Path(),
     help="日志文件路径, 可以是相对路径（默认为 <log-dir>/tg-signer.log）",
 )
@@ -384,8 +375,6 @@ def run_once(ctx, task_name, num_of_dialogs, folder):
         signer,
         signer.run_once(dialogs_limit(ctx, folder, num_of_dialogs), folder=folder),
     )
-    # 全部 chat 均失败时 normal_run 返回 False(且当天不会重试、也没写记录)。
-    # 必须转成非 0 退出码,否则 cron 只会看到「成功」,漏签完全无声。
     if succeeded is False:
         raise click.ClickException(
             f"任务「{task_name}」本轮所有 chat 均签到失败，未写入今日签到记录"
@@ -443,9 +432,6 @@ def reconfig(obj, task_name):
 
 
 def parse_chat_id(chat_id: str):
-    # 只包一次 try：原先 "@" 分支在 try 之外，parse_chat_id("@") 抛的
-    # ValueError("username cannot be empty") 会变成整段 traceback，
-    # 而不是本该给出的用法错误。
     try:
         return parse_chat_id_or_username(chat_id)
     except ValueError as e:
@@ -490,7 +476,6 @@ def export_config(config, file):
     try:
         data = config.export()
     except (FileNotFoundError, OSError) as exc:
-        # 与 run/validate 的失败呈现保持一致: 一句 Error 而不是裸 traceback。
         raise click.ClickException(str(exc)) from exc
     if not file:
         click.echo(data)
@@ -500,8 +485,6 @@ def export_config(config, file):
 
 
 def import_config(config, file):
-    # 未指定 --file 时从 stdin 读取。用 open_file("-") 而不是
-    # get_text_stream("stdin")：它在 Click 8.5 已弃用、9.0 会移除。
     with click.open_file(file or "-", "r", encoding="utf-8") as fp:
         data = fp.read()
     config.import_(data)
@@ -578,9 +561,6 @@ def schedule_messages(
 @click.argument("chat_id")
 @click.pass_obj
 def list_schedule_messages(obj, chat_id):
-    # 要压的是 tg-signer 自己的 INFO 日志，不是 root：configure_logger 给该
-    # logger 设了 propagate = False，它的记录根本不会向上冒泡到 root，
-    # 因此 logging.root.setLevel(WARNING) 是一个彻底的空操作（已验证）。
     logging.getLogger("tg-signer").setLevel(logging.WARNING)
     signer = get_signer(None, obj)
     chat_id = parse_chat_id(chat_id)
@@ -655,8 +635,6 @@ def migrate_sign_records(obj, legacy_user_id: str | None, delete_json: bool):
     if delete_json:
         click.echo(f"删除 JSON 文件数: {summary.removed_files}")
     if summary.skipped_files:
-        # skipped_files 现在也包含「读不出来」的文件，原来的固定文案
-        # 「缺少 user_id」会把这些误报成 user_id 问题。
         click.echo("以下文件未迁移（内容无法解析，或缺少 user_id 且无法自动推断）:")
         for path in summary.skipped_files:
             click.echo(f"  - {path}")

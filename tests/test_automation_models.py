@@ -26,11 +26,6 @@ def _corrupt_backups(tmp_path: Path):
     return sorted(p.name for p in tmp_path.glob("state.json.corrupt-*"))
 
 
-# ---------------------------------------------------------------------------
-# load()：「读不了」不等于「内容坏了」
-# ---------------------------------------------------------------------------
-
-
 def test_load_oserror_raises_and_keeps_the_real_file(tmp_path, monkeypatch):
     """``PermissionError`` 必须抛出并**保留原文件**，不能当成损坏处理。
 
@@ -53,14 +48,12 @@ def test_load_oserror_raises_and_keeps_the_real_file(tmp_path, monkeypatch):
         return real_open(file, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", _boom)
-    # 缩短重试，别让测试真的睡 3 次
     monkeypatch.setattr("tg_signer.automation.models._STATE_READ_RETRIES", 2)
     monkeypatch.setattr("tg_signer.automation.models._STATE_READ_RETRY_SECONDS", 0)
 
     with pytest.raises(RuntimeError, match="无法读取自动化状态文件"):
         RuleStateStore(path, _LOGGER)
 
-    # 关键：原文件原封不动，备份一个都没造
     assert path.is_file(), "真实的 state.json 被改名/删除了"
     assert json.loads(path.read_text(encoding="utf-8")) == real_content
     assert _corrupt_backups(tmp_path) == []
@@ -90,11 +83,6 @@ def test_load_oserror_recovers_when_read_succeeds_on_retry(tmp_path, monkeypatch
 
     assert store.get_rule_vars("r1") == {"counter": 7}
     assert _corrupt_backups(tmp_path) == []
-
-
-# ---------------------------------------------------------------------------
-# save()：临时文件名不能是固定的
-# ---------------------------------------------------------------------------
 
 
 def test_save_uses_unique_tempfile_names(tmp_path, monkeypatch):
@@ -134,7 +122,7 @@ def test_concurrent_saves_on_same_path_do_not_corrupt_state(tmp_path):
     """多线程并发 save 到同一路径，最终文件必须是可解析的完整 JSON。"""
     path = _state_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    RuleStateStore(path, _LOGGER)  # 初始化 schema
+    RuleStateStore(path, _LOGGER)
 
     errors = []
     barrier = threading.Barrier(8)
@@ -156,7 +144,6 @@ def test_concurrent_saves_on_same_path_do_not_corrupt_state(tmp_path):
         t.join(timeout=30)
 
     assert not errors, f"并发保存抛异常: {errors}"
-    # 最终文件必须是合法 JSON（被截断过的 JSON 会在这里 JSONDecodeError）
     data = json.loads(path.read_text(encoding="utf-8"))
     assert isinstance(data["rules"], dict)
     assert list(tmp_path.glob("*.tmp")) == [], "残留了临时文件"

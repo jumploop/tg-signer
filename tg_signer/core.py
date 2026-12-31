@@ -77,12 +77,9 @@ logger = logging.getLogger("tg-signer")
 DICE_EMOJIS = ("🎲", "🎯", "🏀", "⚽", "🎳", "🎰")
 _PROXY_DEFAULT_PORTS = {"socks4": 1080, "socks5": 1080, "http": 8080}
 
-# Kurigram 2.2.27 移除了 ``Client(loop=...)`` 参数，改由 ``start()`` 记录当前
-# 运行中的 loop。这里按实际签名决定是否透传，避免在 2.2.19 ~ 2.2.26 上丢失
-# 调用方指定的 loop，也避免在 2.2.27+ 上直接 TypeError。
 _CLIENT_ACCEPTS_LOOP = "loop" in inspect.signature(BaseClient.__init__).parameters
 
-Session.START_TIMEOUT = 5  # 原始超时时间为2秒，但一些代理访问会超时，所以这里调大一点
+Session.START_TIMEOUT = 5
 
 OPENAI_USE_PROMPT = "当前任务需要配置大模型，请确保运行前正确设置`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`等环境变量，或通过`tg-signer llm-config`持久化配置。"
 
@@ -242,7 +239,6 @@ def chat_has_forum_topics(chat: Chat) -> bool:
 
 
 def readable_topic(topic: ForumTopic) -> str:
-    # Kurigram 2.2.27 起 ForumTopic 使用 ``name``；旧版本/测试替身仍用 ``title``。
     title = getattr(topic, "name", None) or getattr(topic, "title", None) or "-"
     return (
         f"message_thread_id: {topic.id}, title: {title}, "
@@ -253,14 +249,9 @@ def readable_topic(topic: ForumTopic) -> str:
 
 _CLIENT_INSTANCES: dict[str, "Client"] = {}
 
-# reference counts and async locks for shared client lifecycle management
-# Keyed by account name. Use asyncio locks to serialize start/stop operations
-# so multiple coroutines in the same process can safely share one Client.
 _CLIENT_REFS: defaultdict[str, int] = defaultdict(int)
 _CLIENT_ASYNC_LOCKS: dict[str, asyncio.Lock] = {}
 
-# login bootstrap state keyed by account key. This prevents concurrent tasks
-# from repeatedly calling get_me/get_dialogs for the same account.
 _LOGIN_ASYNC_LOCKS: dict[str, asyncio.Lock] = {}
 _LOGIN_USERS: dict[str, User] = {}
 
@@ -270,20 +261,11 @@ _API_MIN_INTERVAL_SECONDS = 0.35
 _API_FLOODWAIT_PADDING_SECONDS = 0.5
 _API_MAX_FLOODWAIT_RETRIES = 2
 
-# 命中 PEER_ID_INVALID 后重建 peer 缓存时最多扫描的最近对话条数。
-# GetDialogs 每页 100 条,这个上限等于最多 3 次请求;只是失败兜底,不常触发。
 _PEER_REFRESH_DIALOG_LIMIT = 300
 
-# 一轮签到里所有 chat 都失败时的重试间隔(秒)。不能直接等到下一个 sign_at,
-# 否则一次网络抖动就等同于当天漏签。
 _ALL_FAILED_RETRY_SECONDS = 60
 _MAX_ALL_FAILED_RETRIES = 3
 
-# 「部分 chat 失败」时的最大重试轮数。超过就写入今日签到记录并报 ERROR,
-# 点名是哪几个 chat 没签上。
-# 必须设上限:否则某个 chat 永久失败(机器人已退群 / 账号被移除)会让 run 每
-# 60 秒重试一次、直到明天,期间还朝那个群反复重发签到消息。
-# 不影响「全部 chat 都失败」——那种情况本来就应该一直重试到签上为止。
 _MAX_PARTIAL_RETRIES = 3
 
 RouteKey = tuple[ChatId, Optional[int]]
@@ -347,13 +329,8 @@ class Client(SafeGetForumTopics, BaseClient):
                 try:
                     await self.start()
                 except ConnectionError:
-                    # 无法连接不代表「不可用」:调用方会通过后续 API 调用报错,
-                    # 而 OSError/ConnectionError 在 normal_run 里本就是可重试的。
                     pass
                 except BaseException:
-                    # start() 抛其它异常时必须回滚计数。否则该 key 的引用计数
-                    # 永久漂移为 1:后续 __aenter__ 会跳过 start()(误判为已在
-                    # 运行),__aexit__ 还会去 stop() 一个从未启动的 client。
                     _CLIENT_REFS[self.key] -= 1
                     raise
             return self
@@ -370,16 +347,8 @@ class Client(SafeGetForumTopics, BaseClient):
                 except ConnectionError:
                     pass
                 except Exception as exc:  # noqa: BLE001
-                    # stop() → terminate() → storage.save() → sqlite commit，
-                    # 库被占用时抛的是 sqlite3.OperationalError —— 既不是
-                    # ConnectionError 也不是 OSError。原来它会直接逃出 __aexit__，
-                    # 下面两行 pop 被跳过（client 与限流时间戳永久残留），异常再
-                    # 一路冒到 normal_run 的 `except (OSError, errors.Unauthorized)`
-                    # 之外，把整个签到守护进程打死。清理必须无条件走完。
                     logger.warning(f"关闭 client 失败(已忽略): {exc}", exc_info=True)
                 _CLIENT_INSTANCES.pop(self.key, None)
-                # 引用归零即没有任何在途调用，限流时间戳已无意义，顺手回收，
-                # 避免 _API_LAST_CALL_AT 随账号数无界增长。
                 _API_LAST_CALL_AT.pop(self.key, None)
 
     @property
@@ -387,7 +356,6 @@ class Client(SafeGetForumTopics, BaseClient):
         return self.workdir / (self.name + ".session_string")
 
     async def save_session_string(self):
-        # session_string 等同于账号登录态:先在临时文件上收紧权限,再原子替换。
         write_text_atomic(
             self.session_string_file,
             await self.export_session_string(),
@@ -517,7 +485,6 @@ def _coerce_delete_after(value) -> float | None:
     else:
         return None
     if seconds != seconds or seconds in (float("inf"), float("-inf")):
-        # nan / inf：sleep 会立刻返回或永不返回，都不是「等 N 秒后删除」。
         return None
     return max(0.0, seconds)
 
@@ -617,8 +584,6 @@ class BaseUserWorker(Generic[ConfigT]):
         return {}
 
     def app_run(self, coroutine):
-        # 返回协程结果:调用方(如 CLI 的 run_once)要靠它判断本轮签到是否成功,
-        # 丢掉返回值就只能一律当成成功。
         return self.loop.run_until_complete(coroutine)
 
     @staticmethod
@@ -685,8 +650,6 @@ class BaseUserWorker(Generic[ConfigT]):
             _API_ASYNC_LOCKS[key] = lock
 
         retries_left = _API_MAX_FLOODWAIT_RETRIES
-        # 只在调用方给出会话时允许一次「重新解析 + 重试」；取自身信息、删消息
-        # 这类与具体会话无关的调用重试没有意义。
         peer_retries_left = 1 if peer is not None else 0
         peer_error: Optional[BaseException] = None
         while True:
@@ -698,7 +661,6 @@ class BaseUserWorker(Generic[ConfigT]):
                         loop.time() - last_called_at
                     )
                     if wait_for > 0:
-                        # 限流间隔必须在锁内等待,否则并发调用会挤在一起打出去。
                         await asyncio.sleep(wait_for)
                 try:
                     result = await call()
@@ -752,8 +714,6 @@ class BaseUserWorker(Generic[ConfigT]):
                     level="ERROR",
                 )
                 raise error
-            # 退避必须在锁外等待:FloodWait 常见数百秒,持锁等待会把同一
-            # client 的其它任务(包括其它 chat 的签到)全部串行阻塞。
             await asyncio.sleep(wait_seconds)
 
     async def _refresh_peer(self, peer: Union[int, str]) -> Optional[Union[int, str]]:
@@ -778,8 +738,6 @@ class BaseUserWorker(Generic[ConfigT]):
         - 原始数字 id：access_hash 已写回 session，可以原样重试。
         """
         if isinstance(peer, str) and peer.lstrip("@").isdigit():
-            # 纯数字字符串在 Kurigram 里会被当成手机号走 ResolvePhone，
-            # 这里统一归一化成 int，保证后续比较 / 解析走同一条路径。
             peer = int(peer.lstrip("@"))
 
         if isinstance(peer, str):
@@ -813,8 +771,6 @@ class BaseUserWorker(Generic[ConfigT]):
         except Exception as e:  # noqa: BLE001
             self.log(f"刷新会话列表失败: {e}", level="WARNING")
 
-        # 有公开 username 时优先用它重试：ResolveUsername 不依赖本地
-        # access_hash，比「扫到了对话但 hash 仍不可用」更可靠。
         if username:
             alias = f"@{username}"
             try:
@@ -827,7 +783,6 @@ class BaseUserWorker(Generic[ConfigT]):
             else:
                 return alias
 
-        # 没有 username（或解析失败）时，确认数字 id 是否已能解析。
         try:
             await self._call_telegram_api(
                 "resolve_peer", lambda: self.app.resolve_peer(peer)
@@ -939,8 +894,6 @@ class BaseUserWorker(Generic[ConfigT]):
             me = _LOGIN_USERS.get(key)
             if me is None:
                 if not interactive:
-                    # 运行/其他命令路径先确认 session 有效;缺失或失效直接报错,
-                    # 避免触发 pyrogram 交互式登录提示。
                     await self._ensure_session_usable()
                 async with app:
                     me = await self._call_telegram_api("users.GetFullUser", app.get_me)
@@ -955,7 +908,6 @@ class BaseUserWorker(Generic[ConfigT]):
                             folders = await app.get_folders()
                             selected_folder = _select_chat_folder(folders, folder)
                             chats = _explicit_folder_chats(selected_folder)
-                            # None = 未显式指定上限（加载全部）；0 同样表示不限制。
                             if num_of_dialogs is not None and num_of_dialogs != 0:
                                 chats = chats[: max(0, num_of_dialogs)]
 
@@ -990,9 +942,6 @@ class BaseUserWorker(Generic[ConfigT]):
                                     for topic in topics:
                                         print(f"  {readable_topic(topic)}")
                                 except (asyncio.TimeoutError, errors.RPCError):
-                                    # Keep login robust: many chats don't support
-                                    # forum topics or the current account may not
-                                    # have permissions to read them.
                                     pass
 
                     write_latest_chats(
@@ -1012,10 +961,6 @@ class BaseUserWorker(Generic[ConfigT]):
         is_authorized = await self.app.connect()
         if not is_authorized:
             await self.app.storage.delete()
-            # session_string 是本项目自己的登录态文件，storage.delete() 只删
-            # pyrogram 的 SQLite session。不删它的话，WebUI 的
-            # _session_file_usable() 仍会认为该账号已登录，而 session 实际已失效
-            # —— 清理范围必须和 webui.account.logout_account 一致。
             if self.app.session_string_file.is_file():
                 os.remove(self.app.session_string_file)
             _LOGIN_USERS.pop(self.app.key, None)
@@ -1140,11 +1085,6 @@ class BaseUserWorker(Generic[ConfigT]):
 
     async def get_forum_topics(self, chat_id: Union[int, str], limit: int = 20):
         async def _collect_topics(target=chat_id):
-            # 列表必须建在闭包**内部**：get_forum_topics 是异步生成器，可能在
-            # 迭代到一半时抛 FloodWait，而 _call_telegram_api 会重新调用这个
-            # 闭包。若列表建在闭包外，上一次已经 append 进去的 topic 不会被清掉，
-            # 重试的结果就是「1,2,3,1,2,3」——list-topics 与登录时的 topic 预览
-            # 都会重复打印（每多一次重试就多一份）。
             topics = []
             async for topic in self.app.get_forum_topics(target, limit=limit):
                 topics.append(topic)
@@ -1188,10 +1128,6 @@ class BaseUserWorker(Generic[ConfigT]):
 
     def ensure_ai_cfg(self):
         cfg_manager = OpenAIConfigManager(self.workdir)
-        # load_file_config() 对损坏文件直接抛底层错误（截断是 JSONDecodeError，
-        # 内容是 {} 是 pydantic ValidationError）。WebUI 的 _safe_llm_config
-        # 已经按「损坏即未配置」兜底，CLI 这条路径以前没有，于是一个坏掉的
-        # .openai_config.json 会让整个签到/自动化任务崩在裸 traceback 上。
         try:
             cfg = cfg_manager.load_config()
         except (ValueError, OSError) as exc:
@@ -1405,8 +1341,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         user_id = str(self.user.id)
         store = self.sign_record_store
         if not store.has_records(self.task_name, user_id):
-            # Import legacy JSON lazily so existing workdirs keep working
-            # without requiring an explicit migration step first.
             imported_paths = []
             if store.import_json_file(
                 self.task_name,
@@ -1443,8 +1377,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 account=self._account,
             )
         except sqlite3.Error as exc:
-            # 签到记录只是一份审计留痕,写不进去也不应该让整个签到任务停摆
-            # (sqlite3.Error 不是 OSError,原先会一路逃逸出 normal_run)。
             self.log(f"签到记录写入失败(已忽略): {exc}", level="WARNING")
             logger.warning(exc, exc_info=True)
 
@@ -1461,9 +1393,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         for action in chat.actions:
             self.log(f"等待处理动作: {action}")
             if not await self.wait_for(chat, action):
-                # 超时或点击被拒 = 这一步没有完成。失败原因已由 wait_for
-                # 记进日志，这里中止后续动作并让整个 chat 判为失败 ——
-                # 动作链是「必须依次完成」的。
                 self.log(
                     f"动作未完成，中止该 chat 的后续动作: {action}", level="WARNING"
                 )
@@ -1482,8 +1411,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         folder: Optional[str] = None,
     ):
         async def _run_normal():
-            # session_string/in_memory 模式下 client 生命周期由本次运行包住;
-            # normal_run 自己那轮 `async with self.app` 只是引用计数 +1/-1。
             return await self.normal_run(
                 num_of_dialogs,
                 only_once=only_once,
@@ -1536,9 +1463,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
 
         sign_record = self.load_sign_record()
         chat_ids = [c.chat_id for c in config.chats]
-        # sign_at 在 config 层已校验,这里再归一化一次以拿到规范化的表达式。
-        # 拿不到(None)时直接退出:否则会把 None 交给 croniter,抛出一个不在
-        # 捕获集合内的 TypeError,表现成难懂的崩溃而不是一句配置错误。
         sign_at = self._validate_sign_at(config.sign_at)
         if sign_at is None:
             raise ValueError(
@@ -1558,38 +1482,24 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             """
             sign_date = str(now.date())
             if not config.chats:
-                # 配置层已经拒绝空 chats（SignConfigV3._check_has_chats），这里是
-                # 兜底：绝不能把「没有 chat 可签」记成「今日已签到」。
-                # 原来这一支是 `succeeded or not config.chats`，空列表会让它直接
-                # 写记录并返回 True —— 记录页显示今日已签到、run-once 退出 0、
-                # 当天不再重试，而实际上一条消息都没发。
                 self.log(
                     "配置未包含任何 chat，本轮不签到也不写入今日签到记录",
                     level="ERROR",
                 )
                 return False
 
-            # 只保留当天的进度,避免长跑进程无限增长（跨天后重新计数）。
             if set(signed_route_keys) != {sign_date}:
                 signed_route_keys.clear()
                 partial_rounds.clear()
                 signed_route_keys[sign_date] = set()
             done: set = signed_route_keys.setdefault(sign_date, set())
 
-            # 必须先把本轮**所有** chat 的路由登记进 sign_chats,再开始逐个处理。
-            # 原来边处理边登记时,sign_chats 里只会有「正在处理的那个 chat」:
-            # 在 A 群等待键盘的 30s 里,B 群机器人推来的消息会因为 sign_chats
-            # 还没有 B 而被 _on_message 判成「意料之外的聊天」直接丢弃(而且
-            # on_message 只在 filters.chat(chat_ids) 放行后才会走到这里,不会
-            # 有第二次机会)。等真正轮到 B 时那条消息早就没了,B 必然等满
-            # timeout 签到失败,而日志里只留一行「忽略意料之外的聊天」。
             resolved: List[Tuple[SignChatV3, RouteKey]] = []
             failed: List[SignChatV3] = []
             for chat in config.chats:
                 try:
                     resolved.append((chat, await self.resolve_chat_route_key(chat)))
                 except Exception as _e:  # noqa: BLE001
-                    # 解析失败按「这个 chat 本轮签到失败」处理,不拖累其余 chat。
                     self.log(
                         f"解析 chat 路由失败: {_e} \nchat: \n{chat}", level="WARNING"
                     )
@@ -1601,22 +1511,15 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             succeeded = 0
             for chat, route_key in resolved:
                 if route_key in done:
-                    # 本进程内这个 chat 今天已经签到成功了,重试时不再重复签
-                    # （部分成功场景下避免每隔 60s 就往已签到的群里再发一次）。
                     self.log(f"该 chat 今日已签到成功，跳过: {chat}", level="DEBUG")
                     succeeded += 1
                     continue
                 try:
                     if not await self.sign_a_chat(chat):
-                        # 动作链没走完（机器人未回复 / 点击被拒 / 超时）。
-                        # 以前这里只要不抛异常就算成功，于是「按钮从没被点到」
-                        # 也会写入今日签到记录、run-once 退出 0，当天不再重试。
                         self.log(f"签到未完成: \nchat: \n{chat}", level="WARNING")
                         failed.append(chat)
                         continue
                 except Exception as _e:  # noqa: BLE001
-                    # 单个 chat 的失败(含大模型返回异常、动作链抛错)只跳过这个
-                    # chat;不能让它逃逸出 normal_run 把整个签到任务打死。
                     self.log(f"签到失败: {_e} \nchat: \n{chat}", level="WARNING")
                     logger.warning(_e, exc_info=True)
                     failed.append(chat)
@@ -1627,9 +1530,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 self.context.chat_messages[route_key].clear()
                 await asyncio.sleep(config.sign_interval)
 
-            # 只要还有 chat 没签到成功，就**不**写今日签到记录：记录一落库
-            # need_sign 当天就不会再进这里，失败的 chat 也就永远没有第二次机会
-            # （旧实现是 `if succeeded`，3 个群成功 1 个就标记整天完成）。
             if not failed:
                 self.persist_sign_record(sign_record, sign_date, now.isoformat())
                 return True
@@ -1657,8 +1557,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     level="WARNING",
                 )
                 return False
-            # 重试用尽：仍然写入记录，否则 run 会每 60 秒空转到明天，而每次重试
-            # 都会朝这些群重发签到消息。写之前必须把没成功的 chat 明确说出来。
             self.log(
                 f"部分 chat 连续 {_MAX_PARTIAL_RETRIES} 轮未签到成功: {names}；"
                 "已写入今日签到记录以避免无限重试（这些 chat 需要手工检查）",
@@ -1678,7 +1576,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             anchor = day_start - timedelta(seconds=1)
             try:
                 first_run: datetime = croniter(sign_at, anchor).next(datetime)
-            except (CroniterError, ValueError) as exc:  # 配置层已校验,这里只兜底
+            except (CroniterError, ValueError) as exc:
                 self.log(f"无法计算今日计划签到时刻: {exc}", level="WARNING")
                 return None
             return first_run if first_run.date() == now.date() else None
@@ -1687,13 +1585,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             if force_rerun:
                 return True
             if last_date_str not in sign_record:
-                # 今天还没有记录时不能无条件立刻签:进程若在计划时刻之前启动,
-                # 立刻签一次、到点又会再签一次(同一天两次)。只有「今天有
-                # 计划时刻、且已经到点」才在本次循环执行(当天补签)。
                 today_scheduled = today_first_scheduled_time()
                 if today_scheduled is None:
-                    # 例如 `0 6 * * 1` 这种非每日 cron:今天不是命中日就不签,
-                    # 否则会退化成「每天都签一次」。
                     self.log("今日无计划签到时刻，本次循环不签到")
                     return False
                 if today_scheduled <= now:
@@ -1704,17 +1597,12 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             try:
                 _last_sign_at = datetime.fromisoformat(raw_last_sign_at)
             except (TypeError, ValueError):
-                # 记录被手工改坏或格式变更时按「今日已签到」处理:与其因为解析
-                # 异常打死整个 run,不如少发一次;确需强制可用 `run-once`
-                # (它走 force_rerun 分支)。
                 self.log(
                     f"签到记录时间无法解析，按今日已签到处理: {raw_last_sign_at!r}",
                     level="WARNING",
                 )
                 return False
             if _last_sign_at.tzinfo is None:
-                # 兼容历史上写入的 naive 时间戳:否则下面的比较会抛
-                # TypeError(naive vs aware)并中断整个 run。
                 _last_sign_at = _last_sign_at.replace(tzinfo=now.tzinfo)
             self.log(f"上次执行时间: {_last_sign_at}")
             _cron_it = croniter(sign_at, _last_sign_at)
@@ -1724,25 +1612,16 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 return False
             return True
 
-        # 回调对象只构造一次（filters.chat 的匹配集合要复用），注册则在每轮
-        # 进入 client 之后按需补做 —— 见 _ensure_message_handlers。
         self._message_handlers = [
             MessageHandler(self.on_message, filters.chat(chat_ids)),
             EditedMessageHandler(self.on_edited_message, filters.chat(chat_ids)),
         ]
-        # 签到进度按天记录：{日期: 本进程内已签到成功的 chat 路由}，
-        # 以及 {日期: 部分失败的重试轮数}。见 sign_once。
         signed_route_keys: Dict[str, set] = {}
         partial_rounds: Dict[str, int] = {}
 
         while True:
             try:
                 async with self.app:
-                    # Client.__aexit__ 在引用归零时会 stop()，而 pyrogram 的
-                    # stop() 默认 clear_handlers=True → dispatcher.groups.clear()。
-                    # 每轮都重新 async with，所以第一轮结束后回调就被清空且再也
-                    # 不会注册回来：第二轮起机器人回复没有任何 handler 接手，
-                    # 所有点击/回复动作只能干等到 wait_for 超时，签到静默失败。
                     self._ensure_message_handlers()
                     now = get_now()
                     self.log(f"当前时间: {now}")
@@ -1751,16 +1630,11 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     if need_sign(now_date_str):
                         if not await sign_once(now):
                             if only_once:
-                                # run-once 必须把「全部 chat 均失败」如实返回给调用方:
-                                # 原来这里只 break 出去、既不写记录也不抛异常,CLI
-                                # 于是退出码 0 —— cron/监控会认为今天签到成功,而当天
-                                # 不会再重试、记录里也查不到,失败被彻底吞掉。
                                 return False
                             if (
                                 partial_rounds.get(now_date_str, 0)
                                 <= _MAX_ALL_FAILED_RETRIES
                             ):
-                                # 全部失败:退避后重试本轮,而不是等到明天的计划时刻。
                                 self.log(
                                     f"{_ALL_FAILED_RETRY_SECONDS}s 后重试本轮签到",
                                     level="WARNING",
@@ -1781,7 +1655,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     seconds=random.randint(0, int(config.random_seconds))
                 )
             except CroniterError as e:
-                # 配置层已校验,这里兜底防止手改的坏 cron 崩掉常驻任务。
                 logger.exception(e)
                 await asyncio.sleep(_ALL_FAILED_RETRY_SECONDS)
                 continue
@@ -1851,7 +1724,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         self.log(
             f"收到来自「{_message_sender_label(message)}」对消息的更新，消息: {readable_message(message)}"
         )
-        # 避免更新正在处理的消息，等待处理完成
         while (
             self.context.waiting_message
             and self.context.waiting_message.id == message.id
@@ -1902,7 +1774,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                 normalized_answer = _normalize_option_text(answer)
                 target_btn = option_to_btn.get(normalized_answer)
                 if not target_btn:
-                    # 保留原样匹配的优先级，兼容模型为答案添加成对引号。
                     for opening, closing in [
                         ('"', '"'),
                         ("'", "'"),
@@ -2018,9 +1889,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             return True
         route_key = self.get_runtime_route_key(chat)
         start = time.perf_counter()
-        # 逐条记录「已经处理过的那次对象」,用对象身份判断有没有新内容。
-        # 不能只比对队尾:机器人把较早的一条消息编辑成带键盘的形态时队尾没有
-        # 变化,只看队尾会把这次编辑永久忽略,一直等到超时(签到直接失败)。
         processed: dict[int, Message] = {}
         while time.perf_counter() - start < timeout:
             await asyncio.sleep(0.3)
@@ -2042,12 +1910,8 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
                     elif isinstance(action, ChooseOptionByImageAction):
                         ok = await self._choose_option_by_image(message, messages)
                 finally:
-                    # 必须无条件复位:动作处理抛异常时若不复位,waiting_message
-                    # 会残留成这条消息,使 on_edited_message 的等待循环对同 id 的
-                    # 编辑事件永远自旋下去(既不再处理编辑,也不报错)。
                     self.context.waiting_message = None
                 if ok:
-                    # 将消息ID对应value置为None，保证收到消息的编辑时消息所处的顺序
                     self.context.chat_messages[route_key][message.id] = None
                     return True
                 self.log(f"忽略消息: {readable_message(message)}")
@@ -2094,7 +1958,6 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
         message_thread_id: Optional[int] = None,
     ):
         now = get_now()
-        # 负数会让 random.randint(0, random_seconds) 抛 ValueError(empty range)。
         random_seconds = max(int(random_seconds), 0)
         it = croniter(crontab, start_time=now)
         await self._ensure_logged_in()

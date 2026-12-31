@@ -40,10 +40,6 @@ from .models import AutomationContext, Event, RuleStateStore
 
 logger = logging.getLogger("tg-signer")
 
-# 引擎实际驱动了哪些触发器类型。config 的 `TriggerConfig` 是 discriminated union，
-# 未知 type 在解析阶段就会被拒；但如果 config 那边新增了类型而这里没跟上，就会变成
-# 「配置合法、规则却永不触发」的静默失效。两边清单的一致性由
-# tests/test_automation_engine.py::test_engine_drives_every_declared_trigger_type 兜住。
 STARTUP_TRIGGER_TYPE = "startup"
 TIMER_TRIGGER_TYPE = "timer"
 MESSAGE_TRIGGER_TYPE = "message"
@@ -64,15 +60,9 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # 状态存储懒加载:仅构造 worker 不应触碰 <workdir>/automations/<task>,
-        # 否则 `automation list` 这类只读命令会凭空建出任务目录。
         self._state: Optional[RuleStateStore] = None
         self._tick_seconds = 1.0
-        # 每条规则一把锁:保证同一 rule 的「读 vars -> 改 -> 回写」不会并发交错。
-        # 不加锁时,带 timer + message 触发的规则会被 pyrogram 的各条更新 task 与
-        # timer_loop 同时进入,两边各自基于同一份旧值 +1,结果只 +1(丢更新)。
         self._rule_locks: Dict[str, asyncio.Lock] = {}
-        # 脱离 pyrogram 调度协程、正在后台执行的规则链 task。
         self._dispatch_tasks: "set[asyncio.Task]" = set()
 
     def _rule_lock(self, rule_id: str) -> asyncio.Lock:
@@ -115,7 +105,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         return find_automation_config_file(self.config_dir_path())
 
     def _resolve_config_file(self) -> Path:
-        # 返回第一个存在的配置文件；若都不存在，则返回默认 JSON 路径。
         return find_automation_config_file(self.task_dir) or (
             self.task_dir / AUTOMATION_CONFIG_FILE_NAMES[0]
         )
@@ -149,7 +138,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             return fp.read()
 
     def _parse_import_payload(self, config_str: str) -> Dict[str, object]:
-        # 导入内容可能是 JSON,也可能是从 YAML 任务导出的 YAML 文本。
         try:
             payload = json.loads(config_str)
         except ValueError:
@@ -251,12 +239,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
 
         self.app.add_handler(MessageHandler(self.on_message, filters.all))
         self.app.add_handler(EditedMessageHandler(self.on_edited_message, filters.all))
-        # 后台任务必须在 client 真正启动之后创建:冷启动时 client 还没 start,
-        # 首次 Telegram 调用会抛 "Client has not been started yet",该异常会被
-        # `_run_rule` 吞掉并中断 handler 链,timer 的 next_run_at 还会被照常推进
-        # —— 即本次到期的运行被静默消费。
         async with self.app:
-            # startup trigger 每条规则只在进程启动后执行一次。
             startup_tasks: List[asyncio.Task] = [
                 asyncio.create_task(self.run_startup(rule))
                 for rule in cfg.rules
@@ -266,7 +249,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 )
             ]
             self.log(f"startup 任务数: {len(startup_tasks)}", level="DEBUG")
-            # timer trigger 统一由轮询调度循环驱动。
             timer_task: asyncio.Task = asyncio.create_task(self.timer_loop())
             for task in (*startup_tasks, timer_task):
                 task.add_done_callback(self._on_dispatch_done)
@@ -274,12 +256,9 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             try:
                 await idle()
             finally:
-                # 退出前取消后台任务:此时 client 仍在运行,取消是安全的。
                 for task in startup_tasks:
                     task.cancel()
                 timer_task.cancel()
-                # 后台跑的消息规则链也要收掉:它们可能正卡在 delay 里,
-                # 若放任不管,__aexit__ 已经关掉 client 之后 handler 才去发消息。
                 await self._cancel_dispatch_tasks()
 
     @staticmethod
@@ -339,7 +318,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 trigger_id = self._trigger_id(rule, timer_trigger, index)
                 next_run = self.state.get_trigger_next_run(rule.id, trigger_id)
                 if next_run is None:
-                    # 首次见到该 trigger，计算并写入 next_run_at。
                     next_run = self._compute_next_run(timer_trigger, now)
                     if next_run:
                         self.state.set_trigger_next_run(rule.id, trigger_id, next_run)
@@ -367,15 +345,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                         trigger_id=trigger_id,
                         rule_id=rule.id,
                     )
-                    # 先同步把 next_run_at 推离当前时刻，再派发任务。
-                    # 否则慢规则跑着的时候，每个 tick 都会把同一个 timer 再派发一次。
-                    # 任务结束时如果 `schedule_next` 写入了新值，会覆盖这里。
                     default_next = self._compute_next_run(timer_trigger, now)
                     self.state.set_trigger_next_run(rule.id, trigger_id, default_next)
                     self.state.set_trigger_last_run(rule.id, trigger_id, now)
                     self.state.save()
-                    # 规则链放进独立 task：timer 里可能有 delay / 慢 AI / 慢 HTTP，
-                    # 内联 await 会让后面所有 timer 规则一起排队等它结束。
                     task = asyncio.ensure_future(
                         self._run_timer_rule(rule, event, timer_trigger)
                     )
@@ -411,7 +384,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         finally:
             advanced = self.state.get_trigger_next_run(rule.id, trigger_id)
             if not advanced or advanced <= event.now:
-                # 未被 schedule_next 覆盖时，按 trigger 默认策略推导下一次。
                 advanced = self._compute_next_run(timer_trigger, event.now)
             self.state.set_trigger_next_run(rule.id, trigger_id, advanced)
             self.state.save()
@@ -470,15 +442,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _handle_message_event(self, message: Message, event_type: str) -> None:
-        # 消息/编辑消息统一走“触发器匹配 -> 过滤器匹配 -> handler链”三段式流程。
         cfg = self.config
         for rule in cfg.rules:
             if not rule.enabled:
                 continue
-            # 一条规则对同一条消息最多执行一次 handler 链：同一群的多个
-            # message trigger（例如 chat_id 写 int 和 @username 两种形式）
-            # 会同时命中一条消息，原来在这里被逐个执行 —— 自动回复类规则
-            # 会对同一条消息连发两次，而第二次往往是用户自己刚收到的回声。
             matched: List[str] = []
             for index, trigger in self._iter_triggers(rule, MESSAGE_TRIGGER_TYPE):
                 if not self._match_message_trigger(trigger, message):
@@ -515,15 +482,11 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
     def _compute_next_run(
         self, trigger: TimerTriggerConfig, now: datetime
     ) -> Optional[datetime]:
-        # timer 支持 cron 或固定间隔，二选一。
         trigger_params = trigger.params
         if trigger_params.cron:
             try:
                 it = croniter(trigger_params.cron, start_time=now)
                 next_dt: datetime = it.next(ret_type=datetime)
-            # CroniterBadCronError 与 CroniterBadDateError 都是 CroniterError 子类。
-            # 后者出现在「语法合法但永不存在」的 cron（如 0 0 31 2 *）；漏捕它会让
-            # 单个坏 trigger 反复炸掉整个 _tick_timers，拖垮同配置的其它规则。
             except CroniterError:
                 self.log(f"cron表达式无效: {trigger_params.cron}", level="WARNING")
                 return None
@@ -610,7 +573,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             try:
                 return safe_regex_search(value, text, flags=flags) is not None
             except ValueError as exc:
-                # 配置里的正则非法/超长:当成「不匹配」而不是抛异常打断整条规则链。
                 self.log(f"filters.text_rule: {exc}", level="WARNING")
                 return False
         return False
@@ -618,7 +580,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
     def _match_user(
         self, message: Message, from_user_ids: Iterable[Union[int, str]]
     ) -> bool:
-        # 无发送者（频道帖、服务消息等）无法判定是否来自指定用户，不应放行。
         if not message.from_user:
             return False
         normalized = {self._normalize_user_id(item) for item in from_user_ids}
@@ -637,7 +598,6 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             if value in {"me", "self"}:
                 return "me"
             text = value.lower().strip("@")
-            # 数字字符串也要能匹配 int 形式的 user id。
             return normalize_chat_ref(text)
         return value
 
@@ -655,13 +615,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         if not chat_ids:
             return True
         for target in chat_ids:
-            # 配置里写成数字字符串也要能命中，否则规则会静默永不触发。
             target = normalize_chat_ref(target)
             if isinstance(target, int) and message.chat.id == target:
                 return True
             if isinstance(target, str):
-                # Telegram 用户名大小写不敏感:`@MyChannel` 与配置里的
-                # `@mychannel` 必须能互相命中(ignore_case 默认 True)。
                 target_norm = target.strip("@")
                 username = (message.chat.username or "").strip("@")
                 if ignore_case:
@@ -672,14 +629,10 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         return False
 
     async def _run_rule(self, rule: RuleConfig, event: Event) -> None:
-        # 同一 rule 的读-改-写必须串行：pyrogram 把每条消息更新放在各自 task 里，
-        # timer_loop 又是独立 task，带 timer + message 触发的规则会并发进入。
-        # 两边都读到同一份旧 vars、各自 +1 再回写，counter 只 +1（丢更新）。
         async with self._rule_lock(rule.id):
             await self._run_rule_locked(rule, event)
 
     async def _run_rule_locked(self, rule: RuleConfig, event: Event) -> None:
-        # 规则级变量 = 配置初始变量 + 持久化状态变量（后者覆盖前者）。
         ctx_vars = {**rule.vars, **self.state.get_rule_vars(rule.id)}
         self.log(
             f"开始执行规则: rule={rule.id}, trigger={event.trigger_id}, type={event.type}",
@@ -714,17 +667,9 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                         f"handler执行失败: {handler_cfg.handler} ({exc})", level="ERROR"
                     )
                     break
-                # 只能对字符串判停:插件返回 dict/list 时 `result in {...}` 会抛
-                # TypeError: unhashable,而它写在上面的 except 之外 —— 于是异常
-                # 逃出 _run_rule,后面的 handler 不再执行,下面 finally 里的状态
-                # 落盘也一起被跳过(插件写进 ctx.vars 的东西全丢)。
                 if isinstance(result, str) and result in {"stop", "defer"}:
-                    # stop/defer 都会中断后续 handler。
                     break
         finally:
-            # store_state(keys=[...]) 可用 ctx.persist_vars 限定只回写部分变量;
-            # 未声明时维持原契约:回写全部 ctx.vars。
-            # 放在 finally 里:规则链中途异常也必须把已产生的变量落盘。
             persisted_vars = (
                 ctx.persist_vars if ctx.persist_vars is not None else ctx.vars
             )

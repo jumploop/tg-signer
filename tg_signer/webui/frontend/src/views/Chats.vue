@@ -134,7 +134,6 @@ async function copyId(id) {
 }
 
 function chatValue(row) {
-  // 群组/频道的数字 ID 通用且稳定，优先填它；只有拿不到 ID 时才退回 @username。
   const id = row.id
   if (id !== undefined && id !== null && id !== '') return String(id)
   return row.username ? '@' + row.username : ''

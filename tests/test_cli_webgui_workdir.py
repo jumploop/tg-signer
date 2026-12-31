@@ -15,7 +15,6 @@ def test_webgui_passes_workdir_to_main(runner, monkeypatch, tmp_path):
     def fake_main(host=None, port=None, workdir=None):
         captured.update(host=host, port=port, workdir=workdir)
 
-    # webgui() 内部是 `from tg_signer.webui import main`，因此要打在包上。
     monkeypatch.setattr(webui_pkg, "main", fake_main, raising=False)
 
     target = tmp_path / "custom-workdir"

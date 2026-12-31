@@ -117,7 +117,7 @@ def patch_client_methods(
 ):
     async def fake_connect(self):
         await asyncio.sleep(0)
-        return True  # session 已授权
+        return True
 
     async def fake_disconnect(self):
         await asyncio.sleep(0)
@@ -178,7 +178,6 @@ def test_get_client_caching(tmp_path):
     client2 = get_client(name=name, workdir=tmp_path)
     assert client1 is client2
 
-    # different name -> different key -> different instance
     client3 = get_client(name="other", workdir=tmp_path)
     assert client3 is not client1
 
@@ -281,7 +280,6 @@ async def test_client_context_manager_reference_counting_and_start_stop(
     start_stop_calls = []
 
     async def fake_start(self):
-        # small yield to ensure proper async behavior
         await asyncio.sleep(0)
         start_stop_calls.append("start")
         self._fake_started = True
@@ -303,32 +301,25 @@ async def test_client_context_manager_reference_counting_and_start_stop(
     assert len(core._CLIENT_INSTANCES) == 1
     assert key in core._CLIENT_INSTANCES
 
-    # enter outer context
     async with client as c1:
         assert c1 is client
-        # refcount should be 1
         assert core._CLIENT_REFS[key] == 1
         assert getattr(client, "_fake_started", False) is True
 
-        # nested enter should not call start again
         async with client as c2:
             assert c2 is client
             assert core._CLIENT_REFS[key] == 2
             assert getattr(client, "_fake_started", False) is True
 
-        # after inner exit refcount back to 1 and still started
         assert core._CLIENT_REFS[key] == 1
         assert getattr(client, "_fake_started", False) is True
 
-    # after outer exit refcount should be 0 and stop should have been called
     assert core._CLIENT_REFS[key] == 0
     assert getattr(client, "_fake_started", False) is False
 
-    # ensure start and stop each called exactly once
     assert start_stop_calls.count("start") == 1
     assert start_stop_calls.count("stop") == 1
 
-    # instance should be removed from cache after stop
     assert key not in core._CLIENT_INSTANCES
 
 
@@ -387,11 +378,6 @@ async def test_client_context_manager_ignores_connection_error_during_stop(
 
     assert stop_calls == 1
     assert key not in core._CLIENT_INSTANCES
-
-
-# ---------------------------------------------------------------------------
-# 模块级状态回收：收敛到 forget_client() 这一个入口
-# ---------------------------------------------------------------------------
 
 
 def _patch_client_lifecycle(monkeypatch):
@@ -685,7 +671,6 @@ async def test_login_non_interactive_rejects_missing_session(
     with pytest.raises(core.errors.Unauthorized, match="请先登录"):
         await signer.login(print_chat=False)
 
-    # 未触发 pyrogram 交互式登录提示
     assert start_called == []
 
 
@@ -700,7 +685,6 @@ async def test_login_reuses_existing_session_without_prompt(
 
     await signer.login(print_chat=False)
 
-    # 有效 session 被直接复用,登录成功且未走交互式提示
     assert signer.user is not None
 
 
@@ -792,7 +776,6 @@ def test_persist_sign_record_tolerates_storage_error(monkeypatch, signer_factory
     def boom(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    # sign_record_store 是 property,每次访问都新建实例,必须打在类上。
     monkeypatch.setattr(SignRecordStore, "upsert_record", boom)
     sign_record: dict[str, str] = {}
 
@@ -1257,10 +1240,8 @@ async def test_floodwait_backoff_does_not_hold_api_lock(monkeypatch, signer_fact
 
     assert await signer._call_telegram_api("flood", flaky) == "ok"
     assert calls == 2
-    # 第 1 次 sleep 是 FloodWait 退避，此时锁必须已释放
     assert records[0][0] == 3600.0
     assert records[0][1] is False
-    # 第 2 次 sleep 是限流间隔，仍在锁内等待（并发调用继续被串行化）
     assert records[1][0] > 9
     assert records[1][1] is True
 
@@ -1773,12 +1754,6 @@ def test_load_config_error_mentions_field(signer_factory):
         signer.load_config()
 
 
-# ---------------------------------------------------------------------------
-# P2 修复:凭据落盘权限 / 内置 api 凭据提示 / LLM client 复用
-#          引用计数回滚 / 共享消息状态 / sign_at 边界
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_save_session_string_restricts_permissions(tmp_path, monkeypatch):
     """session_string 等同账号登录态,必须在替换前于临时文件上收紧权限。"""
@@ -2172,7 +2147,6 @@ async def test_normal_run_retries_the_round_when_every_chat_fails(
         if seconds >= core._ALL_FAILED_RETRY_SECONDS:
             retry_waits.append(seconds)
             if len(retry_waits) >= 2:
-                # 已观察到「失败 → 退避 → 再失败 → 再退避」，收工
                 raise _StopLoop
         await real_sleep(0)
 
@@ -2199,7 +2173,6 @@ async def test_normal_run_non_daily_cron_only_signs_on_matching_weekday(
     """非每日 cron（每周一 06:00）在周三启动时不能签，否则退化成每天签一次。"""
     import tg_signer.core as core
 
-    # 2026-09-30 是周三，下一次命中是 2026-10-05（周一）06:00
     clock = {"now": datetime(2026, 9, 30, 8, 0, tzinfo=timezone(timedelta(hours=8)))}
     signer = _signer_for_run(
         signer_factory,
@@ -2318,8 +2291,6 @@ async def test_normal_run_retries_only_failed_chats_then_records(
         signer_factory,
         monkeypatch,
         task_name="partial_retry",
-        # 用每日 cron：全部成功后的「等到下次计划时刻」会睡 ~24h，
-        # 与部分失败的 60s 重试退避区分得开。
         sign_at="0 6 * * *",
         now=frozen,
         chats=chats,
@@ -2329,7 +2300,6 @@ async def test_normal_run_retries_only_failed_chats_then_records(
 
     async def flaky_sign_a_chat(chat):
         attempts.append(chat.chat_id)
-        # 只第一次失败，之后成功 —— 模拟「第一次网络抖动，后续恢复」
         if chat.chat_id == 2 and attempts.count(2) == 1:
             raise RuntimeError("第二个 chat 暂时失败")
         return True
@@ -2341,7 +2311,6 @@ async def test_normal_run_retries_only_failed_chats_then_records(
     async def fake_sleep(seconds):
         seconds = seconds or 0
         if seconds > 1000:
-            # 「等到下次计划时刻」的长睡眠：说明本轮已判定完成，跳出循环。
             raise _StopLoop
         await real_sleep(0)
 
@@ -2350,7 +2319,6 @@ async def test_normal_run_retries_only_failed_chats_then_records(
     with pytest.raises(_StopLoop):
         await signer.normal_run()
 
-    # 第一轮 [1,2]（2 失败）→ 60s 后第二轮只重试 [2]（成功）
     assert attempts == [1, 2, 2], f"重试应只针对失败的 chat，实际尝试序列为 {attempts}"
     assert "2026-09-30" in signer.load_sign_record()
 
@@ -2398,8 +2366,6 @@ async def test_normal_run_gives_up_after_partial_retry_limit(
 
     async def fake_sleep(seconds):
         if (seconds or 0) > 1000:
-            # 到上限后 sign_once 返回 True，normal_run 进入「等到下次计划时刻」
-            # 的 ~24h 长睡眠 —— 在这里跳出。
             raise _StopLoop
         await real_sleep(0)
 
@@ -2414,7 +2380,6 @@ async def test_normal_run_gives_up_after_partial_retry_limit(
     assert errors and any("2" in msg for msg in errors), (
         f"没有用 ERROR 点名失败的 chat: {errors}"
     )
-    # 上限为 2：第一轮 + 2 轮重试 = chat 2 共尝试 3 次，之后不再重试
     assert attempts.count(2) == 3, f"重试次数超出上限: {attempts}"
 
 
@@ -2451,7 +2416,6 @@ async def test_normal_run_tolerates_broken_sign_record_values(
 
     await signer.normal_run(only_once=True)
 
-    # 今日已有(坏)记录：既不能崩，也不该再签一次
     assert signed == []
 
 
@@ -2487,7 +2451,6 @@ async def test_wait_for_processes_message_edited_later_in_the_list(signer_factor
     signer._click_keyboard_by_text = clicker
 
     task = asyncio.create_task(signer.wait_for(chat, chat.actions[0], timeout=3.0))
-    # 等旧消息确实被处理过一次之后再编辑它，避免依赖固定时序
     await asyncio.wait_for(original_processed.wait(), timeout=2.0)
     signer.context.chat_messages[route_key][100] = edited
     await task
@@ -2517,11 +2480,6 @@ async def test_on_message_tolerates_messages_without_from_user(signer_factory):
     await signer.on_message(None, message)
 
     assert signer.context.chat_messages[route_key][1] is message
-
-
-# ---------------------------------------------------------------------------
-# 回归：多群签到不能丢弃「还没轮到」的群的消息
-# ---------------------------------------------------------------------------
 
 
 def _noop_login():
@@ -2559,7 +2517,6 @@ async def test_later_chat_message_is_not_dropped(signer_factory, monkeypatch):
 
     async def fake_wait_for(chat, action, timeout=30):
         if chat.chat_id == 1:
-            # A 还在等待时，B 的机器人推送了键盘回复
             await signer._on_message(signer.app, b_message)
         else:
             buffered_when_b_started["buffered"] = dict(
@@ -2575,16 +2532,6 @@ async def test_later_chat_message_is_not_dropped(signer_factory, monkeypatch):
     assert buffered_when_b_started["buffered"].get(555) is b_message, (
         "B 群的消息在轮到 B 之前就被丢弃了"
     )
-
-
-# ---------------------------------------------------------------------------
-# 回归：run-once 必须把「全部 chat 均失败」如实返回
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# 回归：损坏的 .openai_config.json 不能把签到任务打崩在裸 traceback 上
-# ---------------------------------------------------------------------------
 
 
 def test_ensure_ai_cfg_reports_corrupt_config_clearly(signer_factory, monkeypatch):
@@ -2606,11 +2553,6 @@ def test_ensure_ai_cfg_reports_shape_invalid_config(signer_factory, monkeypatch)
 
     with pytest.raises(ValueError, match="llm-config"):
         signer.ensure_ai_cfg()
-
-
-# ---------------------------------------------------------------------------
-# 回归：run-once 必须把「全部 chat 均失败」如实返回
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -2655,21 +2597,12 @@ async def test_run_once_returns_true_on_success(signer_factory, monkeypatch):
     signer.persist_sign_record = lambda *a, **k: None
 
     async def ok(chat, action, timeout=30):
-        # wait_for 现在返回「动作是否真的完成」，成功必须是 True。
         return True
 
     signer.wait_for = ok
     monkeypatch.setattr(signer, "login", _noop_login())
 
     assert await signer.run_once(0) is True
-
-
-# ---------------------------------------------------------------------------
-# 回归：动作链「没做完」不能被当成签到成功
-#   旧实现里 wait_for 成功与超时两条路径都 return None，sign_a_chat 无条件记
-#   「处理完成」，sign_once 只靠异常判失败 —— 于是「机器人压根没回复、按钮
-#   从没被点到」也会写入今日签到记录，run-once 退出 0，当天不再重试。
-# ---------------------------------------------------------------------------
 
 
 def _install_fake_clock(monkeypatch, core):
@@ -2707,7 +2640,6 @@ async def test_wait_for_returns_false_when_bot_never_replies(
     signer.context = signer.ensure_ctx()
     chat = SignChatV3(chat_id=123, actions=[ClickKeyboardByTextAction(text="签到")])
 
-    # 上下文里没有任何机器人消息：只能一路轮询到超时。
     ok = await signer.wait_for(chat, chat.actions[0], timeout=30)
 
     assert ok is False
@@ -2818,13 +2750,6 @@ async def test_run_once_reports_failure_when_action_chain_incomplete(
     assert signer.sign_record_store.load_records("run_once_incomplete", "42") == {}
 
 
-# ---------------------------------------------------------------------------
-# 回归：没有配置任何 chat 时，绝不能记成「今日已签到」
-#   旧实现是 `if succeeded or not config.chats:` —— 空列表让 `not config.chats`
-#   为真，于是直接写记录并返回成功。
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_empty_chats_never_persists_a_signed_record(monkeypatch, signer_factory):
     """回归：``chats: []`` 曾被当成「今日已完成」写入签到记录。
@@ -2841,7 +2766,6 @@ async def test_empty_chats_never_persists_a_signed_record(monkeypatch, signer_fa
 
     signer = signer_factory(task_name="empty_chats")
     signer.user = SimpleNamespace(id=42)
-    # 用 model_construct 绕过校验，专门测运行期兜底
     config = SignConfigV3.model_construct(
         chats=[], sign_at="* * * * *", sign_interval=0, random_seconds=0
     )
@@ -2853,14 +2777,6 @@ async def test_empty_chats_never_persists_a_signed_record(monkeypatch, signer_fa
     assert signer.sign_record_store.load_records("empty_chats", "42") == {}, (
         "空 chats 竟然写入了签到记录"
     )
-
-
-# ---------------------------------------------------------------------------
-# 回归：按钮点击被拒必须如实上报，不能无条件 return True
-#   旧实现里 request_callback_answer 吞掉 BadRequest/TimeoutError 后隐式返回
-#   None，而 _click_keyboard_by_text / _reply_by_calculation_problem /
-#   _choose_option_by_image 三个调用方都写死 `return True`。
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -2987,11 +2903,6 @@ async def test_choose_option_by_image_propagates_rejected_click(signer_factory):
     assert ok is False
 
 
-# ---------------------------------------------------------------------------
-# 回归：delete_after 必须被规整成可用的秒数，删除失败不得影响签到结果
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -3041,7 +2952,6 @@ async def test_delete_message_later_swallows_delete_failure():
 
     message = SimpleNamespace(delete=SimpleNamespace(chat_id=1, message_ids=[9]))
 
-    # 关键断言：不抛异常。delete_after=0 → sleep(0)，不会真的等待。
     await core._delete_message_later(_FakeWorker(), message, 0, "Message「签到」 to 1")
 
     assert any(
@@ -3071,11 +2981,6 @@ async def test_send_message_succeeds_when_delete_is_forbidden(
     message = await signer.send_message(1, "签到", 0)
 
     assert message is sent
-
-
-# ---------------------------------------------------------------------------
-# 回归：FloodWait 重试后 get_forum_topics 不能把话题列表翻倍
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -3127,14 +3032,6 @@ async def test_get_forum_topics_does_not_duplicate_after_floodwait_retry(
     assert [topic.id for topic in topics] == [1, 2, 3]
 
 
-# ---------------------------------------------------------------------------
-# 回归：每轮都要重新注册消息回调
-#   pyrogram 的 Client.__aexit__ 在引用计数归零时调用 stop()，而 stop() 默认
-#   clear_handlers=True → dispatcher.groups.clear()。normal_run 的 add_handler
-#   写在 while True 之外，第二轮起机器人回复没有任何 handler 接手。
-# ---------------------------------------------------------------------------
-
-
 def test_ensure_message_handlers_is_idempotent_and_restores_after_clear(
     signer_factory,
 ):
@@ -3167,12 +3064,10 @@ def test_ensure_message_handlers_is_idempotent_and_restores_after_clear(
     signer._ensure_message_handlers()
     assert groups.get(0) == handlers
 
-    # 幂等：重复调用会 append 出重复回调（一条消息被处理多次）
     signer._ensure_message_handlers()
     assert groups.get(0) == handlers
     assert registered == handlers
 
-    # 模拟 pyrogram stop() 的 dispatcher.groups.clear()
     groups.clear()
     signer._ensure_message_handlers()
     assert groups.get(0) == handlers
@@ -3227,8 +3122,6 @@ async def test_normal_run_reregisters_handlers_every_round(signer_factory, monke
     waits = {"count": 0}
 
     async def fake_sleep(seconds):
-        # 只在「睡到下一轮」时计数，轮询/间隔用的 0 秒照常放行；
-        # 第一次跨轮 sleep 放行（进入第二轮），第二次收工。
         if seconds:
             waits["count"] += 1
             if waits["count"] >= 2:
@@ -3246,14 +3139,8 @@ async def test_normal_run_reregisters_handlers_every_round(signer_factory, monke
         await signer.normal_run()
 
     assert app.groups_at_enter == [0, 0], "第二轮进入 client 时回调已被清空"
-    # 第一轮注册 2 个、第二轮再补 2 个，且任何时刻都只有 2 个（没有重复注册）
     assert app.registered_counts == [1, 2, 1, 2]
     assert waits["count"] == 2, "本用例必须真的跑满两轮"
-
-
-# ---------------------------------------------------------------------------
-# 回归：stop() 抛非 ConnectionError 时 __aexit__ 的清理必须照常走完
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -3289,11 +3176,6 @@ async def test_client_exit_cleans_up_when_stop_raises_non_connection_error(
     assert core._CLIENT_REFS[key] == 0
     assert key not in core._CLIENT_INSTANCES
     assert key not in core._API_LAST_CALL_AT
-
-
-# ---------------------------------------------------------------------------
-# 回归：PEER_ID_INVALID 的自动重新解析
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -3436,7 +3318,6 @@ async def test_refresh_peer_prefers_username_from_dialogs(monkeypatch, signer_fa
 
     assert await signer._refresh_peer(8838488050) == "@lfreeai_bot"
     get_chat.assert_awaited_once_with("@lfreeai_bot", force_full=False)
-    # 已经能用 username 解析，就不需要再验证数字 id。
     resolve.assert_not_awaited()
 
 

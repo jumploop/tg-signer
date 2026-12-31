@@ -74,17 +74,7 @@ def normalize_sign_at(value: str) -> str:
     except ValueError:
         pass
     else:
-        # 原先这里只输出 f"{minute} {hour} * * *"，把秒直接丢掉：
-        # "06:00:30" 会被算成 "0 6 * * *"，实际早签 30 秒，与
-        # 「返回等价的 crontab 表达式」不符。
-        # 秒为 0 时仍返回 5 段式（绝大多数配置的形态，且存量行为不变）；
-        # 需要秒精度时返回 6 段式 —— croniter 默认把第 6 段当「秒」放在末尾。
         if parsed.tzinfo is not None:
-            # 带偏移的写法（"06:00:30+08:00"）以前被**静默丢弃**偏移，只留下
-            # "0 6 * * * 30"。而调度时刻最终按 get_now() 的时区（TZ 环境变量
-            # → 本地时区 → DEFAULT_TIMEZONE）解释，于是 TZ=UTC 的机器上，
-            # 本该 +08:00 的签到会提前 8 小时触发，且没有任何提示。
-            # 这里不能悄悄改语义 —— 直接要求用户改用 TZ 表达时区。
             raise ValueError(
                 f"sign_at 不支持时区偏移: {text!r}。"
                 "签到时刻统一按 TZ 环境变量（缺省为系统本地时区）解释，"
@@ -94,7 +84,6 @@ def normalize_sign_at(value: str) -> str:
             return f"{parsed.minute} {parsed.hour} * * * {parsed.second}"
         return f"{parsed.minute} {parsed.hour} * * *"
     try:
-        # 只构造 croniter 不够:"0 0 31 2 *" 语法合法但永远无下一次,晚一点才炸。
         croniter(text).next()
     except CroniterError as exc:
         raise ValueError(f"不是合法的时间或 cron 表达式: {text}") from exc
@@ -128,11 +117,6 @@ class BaseJSONConfig(BaseModel):
         return instance, None
 
     def to_jsonable(self):
-        # `version` 是 ClassVar，不参与 `model_dump`。不显式补进去的话，磁盘上的
-        # 配置永远没有版本号，读取端也就无从按版本分发 —— 校验失败时只能报当前
-        # 版本的字段错误（一份缺 sign_text 的 V1 配置会被告知「缺 chats」）。
-        # 读取端对未知键是忽略的（pydantic 默认 extra="ignore"），所以让老版本
-        # 去读新配置也不受影响。
         return {"version": self.version, **self.model_dump(mode="json")}
 
     @classmethod
@@ -171,10 +155,6 @@ class BaseJSONConfig(BaseModel):
         版本，再沿 olds 链回溯」。
         """
         declared = d.get("version") if isinstance(d, dict) else None
-        # 声明了版本且不是自己 → 先不试自己。否则在「字段恰好都兼容」时会被当成
-        # 更高版本直接接受，从而跳过低版本 -> 高版本的重建：例如一份 V2 配置的
-        # chats 同时带了 actions，老逻辑会按 V3 接受并保留手写的 actions，而正确
-        # 做法是按 V2 迁移、用 sign_text 重建 actions。
         try_self_first = declared is None or declared == cls.version
 
         if try_self_first:
@@ -185,8 +165,6 @@ class BaseJSONConfig(BaseModel):
             err = None
 
         for old in cls.olds or []:
-            # 递归走 old 自己的 olds，否则 V3 -> V2 -> V1 这条链会在 V2 处断掉，
-            # 导致 V1 老配置永远无法迁移。
             old_inst, _migrated, _old_err = old.load_checked(d)
             if old_inst is None:
                 continue
@@ -196,8 +174,6 @@ class BaseJSONConfig(BaseModel):
                 return None, False, format_validation_error(exc)
 
         if not try_self_first:
-            # 声明的版本没走通 → 回落到试自己。不能因为一个写错的 version 就拒掉
-            # 以前能正常读取的配置。
             instance, err = cls._validate(d)
             if instance is not None:
                 return instance, False, None
@@ -239,13 +215,11 @@ class SignConfigV1(BaseJSONConfig):
 class SignChatV2(BaseJSONConfig):
     chat_id: int
     delete_after: Optional[int] = None
-    # 原本写作 Union[Literal[骰子 emoji...], str]，但 str 吸收 Literal 分支，
-    # 白名单从未生效（任意字符串都能过）。as_dice 的真实约束在 core.send_dice()。
     sign_text: str
-    as_dice: bool = False  # 作为Dice类型的emoji进行发送
-    text_of_btn_to_click: Optional[str] = None  # 需要点击的按钮的文本
-    choose_option_by_image: bool = False  # 需要根据图片选择选项
-    has_calculation_problem: bool = False  # 是否有计算题
+    as_dice: bool = False
+    text_of_btn_to_click: Optional[str] = None
+    choose_option_by_image: bool = False
+    has_calculation_problem: bool = False
 
 
 class SignConfigV2(BaseJSONConfig):
@@ -253,9 +227,9 @@ class SignConfigV2(BaseJSONConfig):
     olds: ClassVar = [SignConfigV1]
 
     chats: List[SignChatV2]
-    sign_at: str  # 签到时间，time或crontab表达式
+    sign_at: str
     random_seconds: int = 0
-    sign_interval: int = 1  # 连续签到的间隔时间，单位秒
+    sign_interval: int = 1
 
     @classmethod
     def to_current(cls, obj: Union["SignConfigV2", "SignConfigV1"]):
@@ -293,11 +267,11 @@ class SignConfigV2(BaseJSONConfig):
 
 
 class SupportAction(int, Enum):
-    SEND_TEXT = 1  # 发送普通文本
-    SEND_DICE = 2  # 发送Dice类型的emoji
-    CLICK_KEYBOARD_BY_TEXT = 3  # 根据文本点击键盘
-    CHOOSE_OPTION_BY_IMAGE = 4  # 根据图片选择选项
-    REPLY_BY_CALCULATION_PROBLEM = 5  # 回复计算题
+    SEND_TEXT = 1
+    SEND_DICE = 2
+    CLICK_KEYBOARD_BY_TEXT = 3
+    CHOOSE_OPTION_BY_IMAGE = 4
+    REPLY_BY_CALCULATION_PROBLEM = 5
 
     @property
     def desc(self):
@@ -317,8 +291,6 @@ class SendTextAction(BaseModel):
 
 class SendDiceAction(BaseModel):
     action: Literal[SupportAction.SEND_DICE] = SupportAction.SEND_DICE
-    # 同 SignChatV2.sign_text：Union[..., str] 里的 Literal 会被 str 吸收，
-    # 白名单是装饰性的。真实检查在 core.send_dice()。
     dice: str
 
 
@@ -356,7 +328,7 @@ class SignChatV3(BaseJSONConfig):
     name: Optional[str] = None
     delete_after: Optional[int] = None
     actions: List[ActionT]
-    action_interval: float = 1  # actions的间隔时间，单位秒
+    action_interval: float = 1
 
     @field_validator("chat_id", mode="before")
     @classmethod
@@ -377,16 +349,13 @@ class SignConfigV3(BaseJSONConfig):
     olds: ClassVar = [SignConfigV2]
 
     chats: List[SignChatV3]
-    sign_at: str  # 签到时间，time或crontab表达式
-    # 下界必须校验:负数会让 random.randint(0, random_seconds) 抛
-    # ValueError(empty range),把整个签到任务打死。
+    sign_at: str
     random_seconds: int = Field(default=0, ge=0)
-    sign_interval: int = 1  # 连续签到的间隔时间，单位秒
+    sign_interval: int = 1
 
     @field_validator("sign_at")
     @classmethod
     def _check_sign_at(cls, value: str) -> str:
-        # 只校验不改写，避免存量配置被静默重写成 crontab。
         normalize_sign_at(value)
         return value
 
@@ -459,9 +428,7 @@ class TimerTriggerParams(ChatRefsMixin):
 
     chat_id: Optional[Union[int, str]] = None
     cron: Optional[str] = None
-    # 负/零间隔在 engine 的 1 秒轮询下会变成持续触发。
     interval_seconds: Optional[int] = Field(default=None, gt=0)
-    # 同 SignConfigV3.random_seconds:负数会在 engine 里炸 randint。
     random_seconds: int = Field(default=0, ge=0)
 
 

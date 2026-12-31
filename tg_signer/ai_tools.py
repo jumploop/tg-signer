@@ -7,16 +7,10 @@ from typing import TYPE_CHECKING, Optional, Union
 
 import json_repair
 from pydantic import TypeAdapter
-
-# 这里必须用 typing_extensions.TypedDict,不能用 standard library 的
-# typing.TypedDict:pydantic 在 Python < 3.12 上会直接拒绝后者
-# (PydanticUserError: Please use `typing_extensions.TypedDict` instead of
-# `typing.TypedDict` on Python < 3.12)。实测 3.11.13 + pydantic 2.13.5 仍会报错,
-# 3.12/3.13 才放行 —— 所以只要最低支持版本还是 3.11,这个导入就不能"顺手清理"。
 from typing_extensions import Required, TypedDict
 
 if TYPE_CHECKING:
-    from openai import AsyncOpenAI  # 在性能弱的机器上导入openai包实在有些慢
+    from openai import AsyncOpenAI
 
 from tg_signer.utils import UserInput, restrict_file_permissions, write_json_atomic
 
@@ -59,11 +53,9 @@ class OpenAIConfigManager:
             fsync=True,
             before_replace=restrict_file_permissions,
         )
-        # 文件里是明文 API Key,收紧到仅属主可读写(POSIX)。
         restrict_file_permissions(config_file)
 
     def load_config(self) -> Optional[OpenAIConfig]:
-        # 环境变量优先
         if self.has_env_config():
             return OpenAIConfig(
                 api_key=os.environ["OPENAI_API_KEY"],
@@ -163,7 +155,6 @@ class AITools:
                 ],
             },
         ]
-        # noinspection PyTypeChecker
         completion = await self.client.chat.completions.create(
             messages=messages,
             model=self.default_model,
@@ -172,9 +163,6 @@ class AITools:
             temperature=0.1,
         )
         message = completion.choices[0].message
-        # 模型偶尔会输出非 JSON / 缺 option 字段 / 空 content。这个方法的返回值
-        # 直接被签到主循环使用,不能让解析异常逃逸出去打死整个任务,统一收敛成
-        # -1 由调用方按「序号无效」处理。
         result = json_repair.loads(message.content or "")
         if not isinstance(result, dict):
             logger.warning("图片识别返回的不是 JSON 对象: %r", message.content)
@@ -195,7 +183,6 @@ class AITools:
         ]
         text = f"问题是: {query}\n\n只需要给出答案，不要解释，不要输出任何其他内容。The answer is:"
         messages.append({"role": "user", "content": text})
-        # noinspection PyTypeChecker
         completion = await self.client.chat.completions.create(
             messages=messages,
             model=self.default_model,
@@ -217,13 +204,10 @@ class AITools:
             },
             {"role": "user", "content": f"{query}"},
         ]
-        # noinspection PyTypeChecker
         completion = await self.client.chat.completions.create(
             messages=messages,
             model=self.default_model,
             stream=False,
         )
         message = completion.choices[0].message
-        # content 可能是 None(例如模型只返回 tool_calls),返回空串让调用方
-        # 得到「没拿到内容」而不是把 None 传给 send_message。
         return message.content or ""

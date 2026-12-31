@@ -27,29 +27,14 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from tg_signer.utils import resolve_under
 
-# 与 webui.data.DEFAULT_LOG_FILE.name 保持一致,统一主日志文件名
 DEFAULT_LOG_FILE_NAME = "tg-signer.log"
 
-# 下面三个字典由 FastAPI 的线程池并发读写(每个请求一个线程),所有读写都必须
-# 经过 _STATE_LOCK。用 RLock 而不是 Lock:_forget() 会被已经持锁的调用方再次
-# 进入。锁只覆盖字典操作本身,不覆盖 _STARTUP_GRACE_SECONDS 这类阻塞等待。
 _STATE_LOCK = threading.RLock()
 _PROCESSES: Dict[str, subprocess.Popen] = {}
-# 账号级文件锁: key = process_key(kind, account) -> 持有锁的文件对象。
-# 子进程退出 / runner.stop / runner.shutdown_all 时必须释放,否则同账号
-# 无法再启动任何任务。POSIX 上 flock 是 advisory,Windows 上 msvcrt.locking
-# 是 mandatory;跨平台都依赖 OS 在进程退出时关闭所有 fd → 锁自动释放。
 _LOCKS: Dict[str, "LockHandle"] = {}
-# 每个进程 key 实际启动的任务名,供 WebUI 展示"当前在跑哪些任务"。
 _TASK_NAMES: Dict[str, List[str]] = {}
 
-# 启动后等待子进程就绪的秒数,用于尽早捕获启动失败(参数错误、session 无效等)
-_STARTUP_GRACE_SECONDS = 1.5  # Windows 进程启动通常需要 0.5-1.5s
-
-
-# ---------------------------------------------------------------------------
-# 文件锁(跨平台)
-# ---------------------------------------------------------------------------
+_STARTUP_GRACE_SECONDS = 1.5
 
 
 class AccountLocked(Exception):
@@ -93,12 +78,10 @@ def _try_lock(fp) -> bool:
         import msvcrt
 
         try:
-            # msvcrt.locking 要求文件以二进制模式打开且至少有 1 字节内容
             msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
             return True
         except (BlockingIOError, OSError):
             return False
-    # 其他平台:best-effort no-op
     return True
 
 
@@ -129,7 +112,6 @@ def _acquire_account_lock(workdir: Path, account: str) -> LockHandle:
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     lock_path = resolve_under(workdir, account, suffix=".lock")
-    # 确保文件存在且至少 1 字节(msvcrt.locking 需要)
     if not lock_path.exists():
         try:
             lock_path.touch()
@@ -142,13 +124,9 @@ def _acquire_account_lock(workdir: Path, account: str) -> LockHandle:
         except Exception:  # noqa: BLE001
             pass
         raise AccountLocked(f"账号 {account} 正在被其他进程使用")
-    # 注意: Windows 上 msvcrt.locking 是 mandatory,持锁期间其他进程
-    # 连 read 都会被拒(PermissionError),所以不向锁文件写 PID(防止
-    # 诊断工具读不到);如需排查死锁,通过 lsof / procexp 看 fd 持有者即可。
     return LockHandle(fp)
 
 
-# ``_forget`` 的默认期望值：不校验当前登记的是哪个进程，无条件清理。
 _ANY_PROCESS = object()
 
 
@@ -167,13 +145,7 @@ def _forget(key: str, expected: Any = _ANY_PROCESS) -> None:
         _TASK_NAMES.pop(key, None)
         lock = _LOCKS.pop(key, None)
     if lock is not None:
-        # 释放文件锁放到字典锁之外:release() 里有系统调用,不该拖住其它查询。
         lock.release()
-
-
-# ---------------------------------------------------------------------------
-# 进程 key / 命令构造
-# ---------------------------------------------------------------------------
 
 
 def display_key(kind: str, account: str) -> str:
@@ -274,11 +246,6 @@ def build_env(proxy: Optional[str] = None) -> Dict[str, str]:
     return env
 
 
-# ---------------------------------------------------------------------------
-# 进程管理(start / stop / status / running_tasks / shutdown_all)
-# ---------------------------------------------------------------------------
-
-
 def _running_snapshot(
     workdir: Path | str | None = None,
 ) -> list[tuple[str, subprocess.Popen, List[str]]]:
@@ -365,21 +332,13 @@ def start(
     if running:
         return False, f"账号 {account} 的 {kind} 任务已在运行 (PID {proc.pid})"
     if proc is not None:
-        # 子进程已自行退出，但没有任何人 poll 过它：它的 LockHandle 还留在
-        # _LOCKS 里继续占着 <account>.lock（flock / msvcrt.locking 是按打开的
-        # 文件描述符记账的），下面重新抢锁必然失败，报错还是误导性的
-        # 「正在被其他进程使用」。旧实现只把它留给 running_tasks()/status()/
-        # stop() 顺手清理，于是「子进程自己退了、用户马上点启动」永远起不来。
-        # expected=proc：并发 start 可能已经登记了新子进程，不能连它一起清掉。
         _forget(key, expected=proc)
 
-    # 抢账号级文件锁(防止跨 WebUI 实例并发启动同账号)
     try:
         lock = _acquire_account_lock(workdir, account)
     except AccountLocked as exc:
         return False, str(exc)
     except ValueError as exc:
-        # 账号名不是单一路径分量,拒绝启动(否则锁文件 / session 会落到 workdir 之外)。
         return False, str(exc)
     except OSError as exc:
         return False, f"获取账号锁失败: {exc}"
@@ -389,8 +348,6 @@ def start(
         workdir.mkdir(parents=True, exist_ok=True)
         log_dir.mkdir(parents=True, exist_ok=True)
         cmd = build_command(kind, tasks, workdir, account)
-        # 落到子进程独占的子目录，而不是顶层主日志 —— 顶层主日志由主进程的
-        # RotatingFileHandler 独占，混进子进程的裸 fd 会在轮转后写进旧 inode。
         stdout_log = child_stdout_log(workdir, kind, account)
         stdout_log.parent.mkdir(parents=True, exist_ok=True)
         log_fp = open(stdout_log, "a", encoding="utf-8")
@@ -405,35 +362,21 @@ def start(
             cmd, stdout=log_fp, stderr=log_fp, env=build_env(proxy)
         )
     except (OSError, ValueError) as exc:
-        # ValueError：任务名里嵌入 NUL 之类的非法参数由 subprocess 自己抛出。
-        # 只兜 OSError 时它会带着已持有的账号锁一起向上冒泡，锁要到 traceback
-        # 被 GC 才释放（违反 test_account_lock.py 的「start 失败不得留锁」不变量）。
         log_fp.close()
         lock.release()
         return False, f"{tasks[0]} 启动失败: {exc}"
 
-    # 子进程通过句柄继承拿到了自己的写入端,父进程应立即释放这个 Python 文件
-    # 对象,否则每次 start() 泄漏一个 fd:长会话反复启停会累积到系统上限,且在
-    # Windows 下父进程残留的句柄会让日志文件无法被轮转/重命名(PermissionError)。
     log_fp.close()
 
-    # 必须赶在宽限期睡眠之前登记：stop()/shutdown_all() 只认 _PROCESSES，晚登记
-    # 的话这段窗口内拉起的子进程既停不掉、又会作为孤儿继续跑（用户看到的是
-    # 「未在运行」，实际进程还活着）。
     with _STATE_LOCK:
         _PROCESSES[key] = child
         _LOCKS[key] = lock
         _TASK_NAMES[key] = list(tasks)
 
-    # 早期失败检测:短暂 wait + poll,如果子进程已退出,说明参数错误/启动异常
     time.sleep(_STARTUP_GRACE_SECONDS)
     rc = child.poll()
     if rc is not None:
-        # 收割已退出的子进程,避免 POSIX 下残留僵尸进程
         child.wait()
-        # 用 _forget 而不是 lock.release():stop() 可能已经赢了这场竞态并清理过
-        # 条目（_forget 幂等），重复 release 也没问题，但这样不会误留字典项。
-        # expected=child：只清理自己这个子进程，不误删别人刚登记的。
         _forget(key, expected=child)
         task_disp = (
             tasks[0] if len(tasks) == 1 else f"{tasks[0]} 等 {len(tasks)} 个任务"
@@ -463,18 +406,11 @@ def stop(
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            # kill() 之后仍然 wait 不到（内核态卡死 / 僵尸态 / Windows 上
-            # TerminateProcess 未生效）。原来这里会裸抛 TimeoutExpired，
-            # 锁和注册表项都不清理：账号被永久占住，后续 start() 一直被拒，
-            # 且用户看到的只是一段 traceback。
             _forget(key, expected=proc)
             return True, (
                 f"账号 {account} 的 {kind} 任务已发出 kill，但未能确认退出 "
                 f"(PID {proc.pid})，请手动检查该进程"
             )
-    # 只有确认子进程已退出(或已被 kill)才释放账号锁:锁一释放,新进程就会
-    # 去打开同一份 <account>.session,而旧进程若还活着就是两个写者。
-    # expected=proc：等待期间可能有并发 start() 抢先登记了新子进程，不能误删。
     _forget(key, expected=proc)
     return True, f"账号 {account} 的 {kind} 任务已停止"
 
@@ -503,6 +439,5 @@ def shutdown_all(timeout: float = 5.0) -> List[str]:
             except Exception:  # noqa: BLE001
                 pass
         _forget(key, expected=proc)
-        # 对外返回展示键（不含 workdir），与 running_tasks() 保持一致
         stopped.append(key.split("|", 1)[-1])
     return stopped

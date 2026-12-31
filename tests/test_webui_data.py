@@ -13,14 +13,8 @@ from tg_signer.webui import data
 
 
 def test_log_file_name_matches_runner():
-    # 与 tg_signer.webui.runner.DEFAULT_LOG_FILE_NAME 一致
     assert data.LOG_FILE_NAME == "tg-signer.log"
     assert data.DEFAULT_LOG_FILE.name == data.LOG_FILE_NAME
-
-
-# ---------------------------------------------------------------------------
-# 配置类型元数据：一张表管全部
-# ---------------------------------------------------------------------------
 
 
 def test_config_kinds_covers_every_kind_name_can_generate():
@@ -111,11 +105,6 @@ def test_list_log_files_puts_non_empty_and_recent_first(tmp_path):
     assert [p.name for p in found] == ["newer.log", "older.log", "tg-signer.log"]
 
 
-# ---------------------------------------------------------------------------
-# load_logs / _resolve_log_path：只能读 log_dir 下的文件
-# ---------------------------------------------------------------------------
-
-
 def test_load_logs_reads_name_and_absolute_path_under_log_dir(tmp_path):
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
@@ -154,8 +143,8 @@ def test_load_logs_without_path_falls_back_to_non_empty_log(tmp_path):
 @pytest.mark.parametrize(
     "make_target",
     [
-        lambda tmp_path: tmp_path / "acc.session_string",  # workdir 根下的敏感文件
-        lambda tmp_path: tmp_path / ".." / "outside.log",  # 上级目录
+        lambda tmp_path: tmp_path / "acc.session_string",
+        lambda tmp_path: tmp_path / ".." / "outside.log",
     ],
     ids=["sensitive-file", "parent-dir"],
 )
@@ -200,15 +189,9 @@ def test_load_logs_rejects_paths_outside_allowed_log_shape(tmp_path, relative):
         data.load_logs(log_path=log_dir / relative, log_dir=log_dir)
 
 
-# ---------------------------------------------------------------------------
-# generate_random_config_name
-# ---------------------------------------------------------------------------
-
-
 def test_generate_random_name_uses_chat_title(tmp_path):
     chat = {"id": 1234567890, "title": "测试频道", "type": "channel"}
     name = data.generate_random_config_name("signer", chat, workdir=tmp_path)
-    # 中文 + 下划线 + hex 后缀
     assert name.startswith("sign_")
     assert "测试频道" in name
     assert re.fullmatch(r"sign_[A-Za-z0-9_\u4e00-\u9fff]+_[0-9a-f]{4,16}", name)
@@ -218,15 +201,12 @@ def test_generate_random_name_uses_username_when_no_title(tmp_path):
     chat = {"id": 42, "username": "channel_xyz", "type": "channel"}
     name = data.generate_random_config_name("signer", chat, workdir=tmp_path)
     assert name.startswith("sign_")
-    # 不能直接出现 `@`,只保留字母/数字/下划线
     assert "@" not in name
-    # 简化后的 slug 中应包含核心单词
     assert "channel" in name or "channel_xyz" in name
 
 
 def test_generate_random_name_handles_empty_chat(tmp_path):
     name = data.generate_random_config_name("signer", None, workdir=tmp_path)
-    # 无 chat 时退化为 `sign_chat_<hex>`
     assert name.startswith("sign_chat_")
     suffix = name.rsplit("_", 1)[-1]
     assert re.fullmatch(r"[0-9a-f]{4,16}", suffix)
@@ -234,7 +214,6 @@ def test_generate_random_name_handles_empty_chat(tmp_path):
 
 def test_generate_random_name_avoids_existing(tmp_path):
     workdir = tmp_path
-    # 预置一个同前缀的占用名
     (workdir / "signs" / "sign_busy_aaaa" / "config.json").mkdir(parents=True)
     seen = {"sign_busy_aaaa"}
     for _ in range(50):
@@ -251,14 +230,13 @@ def test_generate_random_name_no_collision_under_saturation(tmp_path):
         data.generate_random_config_name("signer", {"title": "测试"}, workdir=workdir)
         for _ in range(100)
     ]
-    assert len(set(names)) == len(names)  # 全部互不相同
+    assert len(set(names)) == len(names)
     for name in names:
         assert re.fullmatch(r"sign_测试_[0-9a-f]{16}", name)
 
 
 def test_generate_random_name_supports_automation(tmp_path):
     workdir = tmp_path
-    # automation 走 automations/ 目录,不能复用 list_task_names
     (workdir / "automations" / "auto_busy_aaaa").mkdir(parents=True)
     (workdir / "automations" / "auto_busy_aaaa" / "config.json").write_text(
         "{}", encoding="utf-8"
@@ -276,7 +254,6 @@ def test_list_task_names_ignores_dirs_without_config(tmp_path):
     real_dir = workdir / "signs" / "real_task"
     real_dir.mkdir(parents=True)
     (real_dir / "config.json").write_text("{}", encoding="utf-8")
-    # 删除配置后残留的目录(无 config.json)不应再出现在配置列表
     (workdir / "signs" / "ghost_task" / "legacy").mkdir(parents=True)
     assert data.list_task_names("signer", workdir) == ["real_task"]
 
@@ -304,7 +281,6 @@ def test_load_group_chats_accepts_enum_style_types(tmp_path):
     chats = data.load_group_chats(tmp_path)
     ids = {c["id"] for c in chats}
     assert ids == {10, 11}
-    # 输出中的 type 归一化为小写名称
     assert {c["id"]: c["type"] for c in chats} == {10: "group", 11: "bot"}
 
 
@@ -336,7 +312,6 @@ def test_list_automation_names(tmp_path):
     (workdir / "automations" / "c_yml" / "config.yml").write_text(
         "rules: []", encoding="utf-8"
     )
-    # 残留空目录不应出现在配置列表
     (workdir / "automations" / "ghost").mkdir(parents=True)
     assert data.list_automation_names(workdir) == ["a_json", "b_yaml", "c_yml"]
 
@@ -387,7 +362,6 @@ def test_automation_config_yaml_read(tmp_path):
     assert entry.path.name == "config.yaml"
     assert entry.payload["rules"][0]["id"] == "rule_1"
 
-    # 保存后写回标准 JSON（CLI 解析 JSON 优先）
     data.save_automation_config("auto_yaml", entry.payload, workdir)
     assert (auto_dir / "config.json").is_file()
 
@@ -436,7 +410,6 @@ def test_delete_config_raises_when_the_directory_cannot_be_removed(
         data.delete_config("signer", "my_task", workdir=tmp_path)
     assert task_dir.is_dir(), "删除失败却把配置目录弄丢了"
 
-    # 自动化的删除走同一个 helper，语义必须一致。
     auto_dir = tmp_path / "automations" / "auto_task"
     auto_dir.mkdir(parents=True)
     (auto_dir / "config.json").write_text("{}", encoding="utf-8")
@@ -458,8 +431,6 @@ def test_delete_config_removes_whole_dir_and_records(tmp_path):
     assert data.list_task_names("signer", workdir) == []
 
 
-# 名称必须是单一路径分量:否则删除会落到配置根目录之外
-# (甚至整个 workdir)。
 _TRAVERSAL_NAMES = ["..", ".", "", "a/b", "a\\b", "sub\\..\\.."]
 
 
@@ -475,7 +446,6 @@ def test_delete_config_rejects_non_component_name(tmp_path, name):
     with pytest.raises(ValueError):
         data.delete_config("signer", name, workdir=workdir)
 
-    # workdir 与其中的配置必须原样保留
     assert task_dir.exists()
     assert (workdir / "signs").exists()
     assert (workdir / "data.sqlite3").exists()
@@ -512,7 +482,6 @@ def test_delete_config_rejects_absolute_path(tmp_path):
 
 @pytest.mark.parametrize("name", ["my_task", "签到任务", "task with space", "a.b-c_d"])
 def test_delete_config_accepts_ordinary_names(tmp_path, name):
-    # 合法名称(中文/空格/点横线下划线)必须仍然可以删除
     task_dir = tmp_path / "signs" / name
     task_dir.mkdir(parents=True)
     (task_dir / "config.json").write_text("{}", encoding="utf-8")
@@ -521,11 +490,6 @@ def test_delete_config_accepts_ordinary_names(tmp_path, name):
 
     assert deleted == task_dir / "config.json"
     assert not task_dir.exists()
-
-
-# ---------------------------------------------------------------------------
-# save_config / save_automation_config 的校验错误明细
-# ---------------------------------------------------------------------------
 
 
 def test_save_config_rejects_invalid_cron(tmp_path):
@@ -545,11 +509,6 @@ def test_save_config_error_lists_field_path(tmp_path):
     }
     with pytest.raises(ValueError, match=r"chats\.0\.actions"):
         data.save_config("signer", "bad", payload, workdir=tmp_path)
-
-
-# ---------------------------------------------------------------------------
-# 配置读写的副作用与原子性
-# ---------------------------------------------------------------------------
 
 
 def _v1_payload():
@@ -670,7 +629,6 @@ def test_concurrent_save_and_load_never_break_each_other(tmp_path):
         t.join()
 
     assert errors == [], f"并发读写出现失败: {errors[:3]}"
-    # 收尾：读到的最终内容必须是完整且合法的 JSON
     final = data.load_config("signer", "big", workdir=tmp_path)
     assert len(final.payload["chats"]) == 400
 
@@ -709,11 +667,6 @@ def test_load_config_migrates_legacy_v1_file(tmp_path):
     entry = data.load_config("signer", "legacy", tmp_path)
     assert entry.updated_from_old is True
     assert entry.payload["chats"][0]["chat_id"] == 123
-
-
-# ---------------------------------------------------------------------------
-# 回归：import 副作用 / 脏 latest_chats.json
-# ---------------------------------------------------------------------------
 
 
 def test_get_workdir_can_resolve_without_creating(tmp_path):
@@ -761,11 +714,6 @@ def test_load_user_infos_skips_non_object_me_json(tmp_path, payload):
     assert data.load_group_chats(tmp_path) == []
 
 
-# ---------------------------------------------------------------------------
-# tail_file：只应丢掉「文件末尾换行」产生的空段
-# ---------------------------------------------------------------------------
-
-
 def _write_log(tmp_path, content: bytes):
     path = tmp_path / "app.log"
     path.write_bytes(content)
@@ -780,11 +728,6 @@ def test_tail_file_keeps_line_boundaries_and_limit(tmp_path):
     assert data.tail_file(tmp_path / "missing.log", limit=10) == []
 
 
-# ---------------------------------------------------------------------------
-# 签到记录：SQLite / 遗留 JSON 去重，以及损坏的 SQLite
-# ---------------------------------------------------------------------------
-
-
 def test_load_sign_records_dedups_two_part_legacy_json_against_sqlite(tmp_path):
     """同一个 2 段遗留文件在迁移到 SQLite 后只能出现一次。
 
@@ -797,7 +740,6 @@ def test_load_sign_records_dedups_two_part_legacy_json_against_sqlite(tmp_path):
     store = SignRecordStore(tmp_path)
     store.upsert_record("daily", "1001", "2024-01-01", "2024-01-01 06:00:00")
 
-    # 只有一个 users/<id>，store 才能把 2 段布局推断到这个 user_id 上。
     user_dir = tmp_path / "users" / "1001"
     user_dir.mkdir(parents=True)
     (user_dir / "me.json").write_text("{}", encoding="utf-8")
@@ -903,11 +845,6 @@ def test_load_sign_records_survives_corrupt_sqlite_file(tmp_path):
     assert [(r.task, r.user_id) for r in records] == [("daily", "1001")]
 
 
-# ---------------------------------------------------------------------------
-# 日志文件列表：只能列出读得到的那些
-# ---------------------------------------------------------------------------
-
-
 def test_list_log_files_only_lists_paths_the_reader_accepts(tmp_path):
     """列表必须与读取用同一套形状规则（最多一层子目录 + .log）。
 
@@ -927,14 +864,8 @@ def test_list_log_files_only_lists_paths_the_reader_accepts(tmp_path):
     assert relative == ["signer-demo/tg-signer.log", "tg-signer.log"]
     assert deep_log.resolve() not in [p.resolve() for p in listed]
 
-    # 列表给出的每个路径都必须能被 reader 接受（往返不 400）。
     for path in listed:
         data.load_logs(limit=10, log_path=path, log_dir=tmp_path)
-
-
-# ---------------------------------------------------------------------------
-# automation YAML：语法错误必须是 ValueError（→ 400），不是 500
-# ---------------------------------------------------------------------------
 
 
 def test_load_automation_config_reports_invalid_yaml_as_value_error(tmp_path):

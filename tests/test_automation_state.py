@@ -80,9 +80,7 @@ def test_rule_state_store_save_uses_temp_file(tmp_path):
     store.set_rule_vars("r1", {"a": 1})
     store.save(force=True)
 
-    # 主文件存在且内容合法
     assert path.is_file()
-    # 不应残留临时文件
     assert not (path.with_name(path.name + ".tmp")).exists()
 
 
@@ -90,30 +88,24 @@ def test_rule_state_store_dirty_skip_save(tmp_path):
     """无变更时 save() 应跳过 IO, 不创建临时文件。"""
     path = tmp_path / "state.json"
     store = RuleStateStore(path, logging.getLogger("test"))
-    # 初始时 _dirty=False,save 不应写盘
     store.save()
     assert not path.exists()
     assert not (path.with_name(path.name + ".tmp")).exists()
 
 
-# ---------------------------------------------------------------------------
-# B5: 各种「损坏/形状不对」的 state.json 都不得把异常抛给调用方
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "raw",
     [
-        "{not valid json",  # 非法 JSON（JSONDecodeError ⊂ ValueError）
-        "[]",  # 根是数组
-        "null",  # 根是 null
-        '"x"',  # 根是字符串
-        "5",  # 根是数字
-        '{"rules": null}',  # rules 为 null
-        '{"rules": 5}',  # rules 不是容器
-        '{"rules": []}',  # rules 是数组
-        '{"rules": {"r1": 5}}',  # 规则桶不是对象
-        '{"rules": {"r1": {"triggers": []}}}',  # 子结构不是对象
+        "{not valid json",
+        "[]",
+        "null",
+        '"x"',
+        "5",
+        '{"rules": null}',
+        '{"rules": 5}',
+        '{"rules": []}',
+        '{"rules": {"r1": 5}}',
+        '{"rules": {"r1": {"triggers": []}}}',
         '{"rules": {"r1": {"vars": 3}}}',
     ],
 )
@@ -132,7 +124,6 @@ def test_rule_state_store_load_damaged_file_backs_up_and_continues(tmp_path, raw
     backups = list(path.parent.glob(path.name + ".corrupt-*"))
     assert len(backups) == 1
     assert not path.exists()
-    # 空状态必须完全可用
     assert store.get_rule_vars("r1") == {}
     assert store.get_trigger_state("r1", "t1") == {}
     store.set_rule_vars("r1", {"a": 1})

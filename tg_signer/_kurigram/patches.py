@@ -2,7 +2,7 @@ from pyrogram import raw
 
 try:
     from pyrogram.types import AnimatedChatPhoto
-except ImportError:  # Kurigram versions before AnimatedChatPhoto was introduced.
+except ImportError:
     AnimatedChatPhoto = None
 
 

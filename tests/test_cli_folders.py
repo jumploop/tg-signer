@@ -7,10 +7,6 @@ import tg_signer.cli.automation as automation_cli
 import tg_signer.cli.signer as signer_cli
 from tg_signer.core import ChatFolderError, UserSigner
 
-# ---------------------------------------------------------------------------
-# run_coroutines：异常必须转成 ClickException，且兄弟协程要一起收场
-# ---------------------------------------------------------------------------
-
 
 def test_run_coroutines_converts_arbitrary_error_to_click_exception():
     """非 ChatFolderError 异常不得以裸 traceback 打穿 CLI。"""
@@ -194,7 +190,6 @@ def test_signer_commands_forward_folder(monkeypatch, runner, args, method):
     assert result.exit_code == 0, result.output
     assert worker.calls[0]["method"] == method
     assert worker.calls[0]["folder"] == "Sign"
-    # 指定 --from-folder 且未显式传 -n 时，必须加载 Folder 内全部对话。
     assert worker.calls[0]["num_of_dialogs"] is None
 
 
@@ -309,7 +304,6 @@ def test_signer_batch_shares_one_loop(
     assert tasks == expected_tasks
     assert (clients[0] is clients[1]) is shared_client
     assert loops[0] is loops[1]
-    # run / multi-run 走 run_in_new_loop，命令结束会 close 掉该 loop。
     assert loops[0].is_closed()
 
 
@@ -365,10 +359,6 @@ def test_folder_errors_are_reported_as_click_errors(monkeypatch, runner):
     assert result.exit_code == 1
     assert "Error: folder error" in result.output
 
-
-# ---------------------------------------------------------------------------
-# automation list / validate / export→import 往返
-# ---------------------------------------------------------------------------
 
 _YAML_CONFIG = """\
 version: 1
@@ -426,7 +416,6 @@ def test_automation_validate_missing_config_does_not_create_one(runner, tmp_path
     assert "配置不存在" in result.output
     assert not list((workdir / "automations" / "typo_task").glob("config.*"))
     assert not (workdir / "automations" / "typo_task" / "state.json").exists()
-    # 连空任务目录都不能留下:否则 `automation list` 会把它当成真实任务列出来
     assert not (workdir / "automations" / "typo_task").exists()
     assert not (workdir / "automations").exists()
 
@@ -473,7 +462,6 @@ def test_automation_yaml_export_import_validate_roundtrip(runner, tmp_path):
     imported = _invoke(runner, workdir, "import", "my_auto", input=exported.output)
     assert imported.exit_code == 0, imported.output
 
-    # 修复前：YAML 文本落进 config.json，遮蔽 config.yaml 且解析失败。
     assert not (task_dir / "config.json").exists()
     assert yaml.safe_load((task_dir / "config.yaml").read_text(encoding="utf-8"))
 

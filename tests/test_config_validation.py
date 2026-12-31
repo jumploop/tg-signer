@@ -29,7 +29,7 @@ def _chat(chat_id=123456789):
     [
         ("06:00:00", "0 6 * * *"),
         ("06:30", "30 6 * * *"),
-        ("06：00：00", "0 6 * * *"),  # 全角冒号
+        ("06：00：00", "0 6 * * *"),
         ("  0 6 * * *  ", "0 6 * * *"),
         ("*/5 * * * *", "*/5 * * * *"),
     ],
@@ -121,11 +121,6 @@ def test_format_validation_error_on_non_pydantic_error():
     assert format_validation_error(ValueError("boom")) == "boom"
 
 
-# ---------------------------------------------------------------------------
-# V1/V2 迁移链必须能穿过 V3 到达（olds 只查一层是历史 bug）
-# ---------------------------------------------------------------------------
-
-
 def test_v2_config_migrates_through_v3():
     payload = {
         "chats": [{"chat_id": 123, "sign_text": "签到", "delete_after": None}],
@@ -155,11 +150,6 @@ def test_v1_config_migrates_all_the_way_to_v3():
     assert len(cfg.chats) == 1
     assert cfg.chats[0].chat_id == 123
     assert cfg.chats[0].actions[0].text == "老配置"
-
-
-# ---------------------------------------------------------------------------
-# version 必须真正参与分发：写入配置 + 读取时以声明版本为准
-# ---------------------------------------------------------------------------
 
 
 def test_to_jsonable_writes_the_version():
@@ -242,11 +232,6 @@ def test_declared_v1_version_still_migrates_through_the_whole_chain():
     assert cfg.chats[0].actions[0].text == "老配置"
 
 
-# ---------------------------------------------------------------------------
-# automation：数字字符串 chat_id 必须归一化成 int，否则 _match_chat 永不命中
-# ---------------------------------------------------------------------------
-
-
 def test_trigger_numeric_string_chat_id_becomes_int():
     trigger = MessageTriggerConfig(type="message", params={"chat_id": "-1001234567890"})
     assert trigger.params.chat_id == -1001234567890
@@ -269,11 +254,6 @@ def test_filter_numeric_string_chat_id_becomes_int():
     assert FilterConfig(chat_id="-1001234567890").chat_id == -1001234567890
     assert FilterConfig(chat_id="@neo").chat_id == "@neo"
     assert FilterConfig(chat_ids=["1", "@a"]).chat_ids == [1, "@a"]
-
-
-# ---------------------------------------------------------------------------
-# 负数随机秒：运行期会炸 random.randint(0, n)，必须在配置层拦住
-# ---------------------------------------------------------------------------
 
 
 def test_sign_config_v3_rejects_negative_random_seconds():
@@ -316,11 +296,6 @@ def test_sign_config_v3_rejects_empty_chats():
     """
     with pytest.raises(ValidationError, match="chats 不能为空"):
         SignConfigV3(chats=[], sign_at="0 6 * * *")
-
-
-# ---------------------------------------------------------------------------
-# automation：rule id / trigger id 必须唯一，否则 state 桶与 next_run_at 互相覆盖
-# ---------------------------------------------------------------------------
 
 
 def _rule(rule_id: str, triggers=None) -> RuleConfig:

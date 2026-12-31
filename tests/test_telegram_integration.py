@@ -513,7 +513,6 @@ async def test_raw_updates_reach_worker_handlers(
             },
         )
         await asyncio.wait_for(done.wait(), timeout=3)
-        # 规则链在后台任务里执行，必须先等它们收场再退出 client 上下文。
         for task in list(getattr(worker, "_dispatch_tasks", ())):
             await asyncio.gather(task, return_exceptions=True)
 

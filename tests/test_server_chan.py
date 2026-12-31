@@ -47,11 +47,6 @@ def _fake_http(monkeypatch):
     return _FakeClient
 
 
-# ---------------------------------------------------------------------------
-# URL 构造
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_sctp_sendkey_routes_to_push_host():
     await server_chan.sc_send("sctp123t", "标题", "内容")
@@ -76,11 +71,6 @@ async def test_sct_prefix_without_number_uses_legacy_host():
     """``sctpabc`` 不含数字段。以前会直接 raise ValueError，让整条通知失败。"""
     await server_chan.sc_send("sctpabc", "标题")
     assert _FakeClient.calls == ["https://sctapi.ftqq.com/sctpabc.send"]
-
-
-# ---------------------------------------------------------------------------
-# 失败必须显式抛异常：调用方（server_chan handler）根本不检查返回值
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

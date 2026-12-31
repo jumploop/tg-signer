@@ -45,9 +45,6 @@ import { ElMessage } from 'element-plus'
 import api, { asObject, errMsg } from '../api'
 
 const apiKey = ref('')
-// 服务端只回掩码（如 ****abcd），绝不明文下发。这里单独存掩码、不回填进输入框：
-// 回填会让人误以为框里是真实密钥，且 show-password 一开就是「****abcd」这种
-// 看着像坏掉的值。改为留空 + 占位符说明，留空即「不修改」。
 const apiKeyMask = ref('')
 const baseUrl = ref('')
 const model = ref('')

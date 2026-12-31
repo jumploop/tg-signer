@@ -114,7 +114,6 @@ async function loadRaw(target) {
 }
 
 function newConfig() {
-  // 保留当前编辑器内容，方便「另存为」：清除选择与名称即进入新建模式
   selected.value = null
   name.value = ''
   hint.value = names.value.length
@@ -216,7 +215,6 @@ function fillChatId(payload, chat) {
     const trigger = rule.triggers[0]
     if (!trigger.params || typeof trigger.params !== 'object') trigger.params = {}
     trigger.params.chat_id = toChatValue(chat)
-    // 过滤器同样锁定该群，避免其他群的消息也命中这条规则
     if (rule.filters && typeof rule.filters === 'object') {
       rule.filters.chat_id = toChatValue(chat)
     }
@@ -224,16 +222,11 @@ function fillChatId(payload, chat) {
   }
 }
 
-// 数字 ID 写成 JSON 数字,保持配置形状一致。engine 的 _match_chat 现在会对
-// 数字字符串做 normalize_chat_ref 归一化,即使保存成字符串也能命中。
 function toChatValue(raw) {
   const text = String(raw).trim()
   return /^-?\d+$/.test(text) ? Number(text) : text
 }
 
-// Signer 任务名优先用群组标题，其次用用户名；同时给一个随机的签到延迟。
-// 只在新建时填：模板里的「示例任务」/random_seconds:0 是占位值需要替换，
-// 而编辑已有配置时不能抹掉用户自己填的群组名和延迟（与 suggestName 同理）。
 function fillSignerExtras(payload) {
   if (props.kind !== 'signer' || editing.value) return null
   const chat = Array.isArray(payload.chats) ? payload.chats[0] : null
@@ -277,7 +270,6 @@ async function applyPrefill(chat) {
   emit('applied')
 }
 
-// 新建模式下自动生成配置名；已在编辑或用户已填名时保持原样。
 async function suggestName(chat) {
   if (editing.value || name.value.trim()) return
   try {

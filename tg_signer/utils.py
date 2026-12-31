@@ -149,12 +149,8 @@ def resolve_log_under(
         resolved = candidate.resolve()
     else:
         resolved = (root_path / candidate).resolve()
-    # 顶层 logs/x.log 的 parent 就是 root，子目录 logs/<kind>-<account>/x.log
-    # 的 parent 是 root 下的子目录；再深一层（parent.parent.parent）一律拒绝。
     if resolved.parent != root_path and resolved.parent.parent != root_path:
         raise ValueError(f"路径越界: {raw!r}")
-    # 先判越界再判后缀：workdir 根下的 *.session_string 属于越界，报「路径越界」
-    # 比报「仅允许读取 .log」更贴近真实原因。
     if resolved.suffix.lower() != ".log":
         raise ValueError(f"仅允许读取 .log 文件: {raw!r}")
     return resolved
@@ -176,17 +172,9 @@ def restrict_file_permissions(path: str | os.PathLike[str]) -> bool:
     return True
 
 
-# 配置里的正则表达式由用户提供,而 CPython 的 ``re`` 无法中断灾难性回溯
-# (匹配期间不释放 GIL,线程超时也打不断它)。三层护栏:
-#   1. 限制 pattern 与待匹配文本的长度(内存 / 多项式级回溯);
-#   2. 用形状检查挡掉「量词套量词」(star height >= 2),那是指数级回溯的典型形态;
-#   3. 正则非法时统一抛 ValueError。
-# 真正的「超时中断」需要 regex 等第三方库,此处不引入新依赖。
 MAX_REGEX_PATTERN_LENGTH = 512
 MAX_REGEX_SUBJECT_LENGTH = 8 * 1024
 
-# 这些转义匹配的是「一类字符」，不能像字面字符那样钉死匹配位置。
-# 其余转义（`\.` `\$` `\\` `\n` …）匹配确定字符，出现即说明位置已确定。
 _AMBIGUOUS_ESCAPES = frozenset("dDwWsSbBAZG")
 
 
@@ -266,13 +254,8 @@ def has_superlinear_quantifier(pattern: str) -> bool:
     因此 ``(a+)?``、``(\\d{2,4})+``、``(?:\\d{1,3}\\.){3}\\d{1,3}`` 这类常见
     写法不会被误伤。
     """
-    # groups[i] 表示第 i 层「当前所在分组」内是否已经出现过无上限量词。
     groups: list[bool] = [False]
-    # quant_atom[i]：当前层里最后一个**贪婪无上限量词**所作用的原子类别。
-    # 若下一个无上限量词作用在可能重复匹配同一段文本的类别上（同类、`.`、
-    # 反向字符组），就是二次回溯；None 表示位置已被字面字符钉死。
     quant_atom: list[object] = [None]
-    # last_atom[i]：当前层里最近一个原子的类别，供上面的比较使用。
     last_atom: list[object] = [None]
     index = 0
     while index < len(pattern):
@@ -282,7 +265,6 @@ def has_superlinear_quantifier(pattern: str) -> bool:
             if nxt in _AMBIGUOUS_ESCAPES:
                 last_atom[-1] = ("esc", nxt.lower())
             else:
-                # `\.` `\$` `\\` 等匹配确定字符，钉死了匹配位置。
                 last_atom[-1] = ("lit", nxt)
                 quant_atom[-1] = None
             index += 2
@@ -311,42 +293,26 @@ def has_superlinear_quantifier(pattern: str) -> bool:
                 if end is not None:
                     if inner:
                         return True
-                    # 组整体被无上限量词重复,对父层而言也算「含无上限量词」。
                     groups[-1] = True
                     index = end
                     continue
-                # `)` 后面没有量词时,这一组的内容仍然属于父层,必须把
-                # 「组内已出现无上限量词」的事实继承给父组。
-                # 原先这条分支把 inner 直接丢弃,于是多包一层括号就能绕过:
-                # `((a+))+$` 与 `(a+)+$` 语义完全相同,却不再被拦下 ——
-                # 而 CPython 的 re 在回溯期间不释放 GIL 也无法中断,
-                # 27 个字符的文本就能把事件循环卡住约 24 秒。
                 groups[-1] = groups[-1] or inner
-                # 分组的内容类别无法在此简单归约，保守起见不参与相邻判定。
                 last_atom[-1] = None
                 quant_atom[-1] = None
             index += 1
             continue
         end = _unbounded_quantifier_end(pattern, index)
         if end is not None and index > 0:
-            # 同一层里两个「挨着的」无上限量词若可能匹配同一段文本，就是二次
-            # 回溯，同样足以卡死事件循环：`\d+\d+$` 在 2000 字符上要 12.8s，
-            # 而 Telegram 允许 4096 字符的单条消息 —— 约 53s。由于 re 在回溯
-            # 期间不放 GIL 也无法中断，整个 automation 引擎（所有账号、所有
-            # 定时器、pyrogram 的 update 分发）都会停摆。
             atom = last_atom[-1]
             if _atom_classes_overlap(quant_atom[-1], atom):
                 return True
-            # 惰性量词（`+?`）优先匹配最少数量的文本，不产生这种回溯。
             quant_atom[-1] = None if pattern[end : end + 1] == "?" else atom
             groups[-1] = True
             index = end
             continue
         if ch == ".":
-            # `.` 能匹配任意字符（默认不匹配换行，但仍与绝大多数类别重叠）。
             last_atom[-1] = ("dot",)
         else:
-            # 确定的字面字符钉死了位置，后续量词不会重复匹配同一段文本。
             last_atom[-1] = ("lit", ch)
             quant_atom[-1] = None
         index += 1
@@ -406,10 +372,6 @@ def _load_timezone(name: str | None):
             return tz
     try:
         return ZoneInfo(candidate)
-    # 除 ZoneInfoNotFoundError 外，某些 key（如 ".."、"C:\\..."）会抛
-    # ValueError("ZoneInfo keys must refer to subdirectories of TZPATH")。
-    # get_timezone() 在每个自动化 tick 上都会调用，一个写错的 TZ 不该让整个
-    # 任务崩掉，走文档里的兜底链即可。
     except (ZoneInfoNotFoundError, ValueError):
         return None
 

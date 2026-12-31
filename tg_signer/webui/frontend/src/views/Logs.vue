@@ -42,8 +42,6 @@ const autoRefresh = ref(false)
 const content = ref('')
 let timer = null
 
-// 展示相对 logs/ 目录的路径（如 signer-demo/tg-signer.log）而不是纯文件名：
-// 子目录日志和主日志都叫 tg-signer.log，只显示文件名分不清谁是谁。
 function fileName(fullPath) {
   const parts = String(fullPath).split(/[\\/]/).filter(Boolean)
   const idx = parts.lastIndexOf('logs')
@@ -56,7 +54,6 @@ async function refreshFiles() {
     const { data } = await api.get('/api/logs/files')
     files.value = asArray(data.files)
     if (!selected.value && files.value.length) {
-      // 后端已把「非空 + 最新」排在最前，第一个就是最值得先看的日志。
       selected.value = files.value[0]
     }
   } catch {
@@ -90,8 +87,6 @@ watch(autoRefresh, (value) => {
   if (value) timer = setInterval(refresh, 5000)
 })
 onMounted(() => {
-  // 串行：先拿文件列表。选中项一旦被赋值，watch([selected]) 会自己去取内容；
-  // 只有在没有任何日志文件时才需要这里兜底再取一次。
   refreshFiles().then(() => {
     if (!selected.value) refresh()
   })

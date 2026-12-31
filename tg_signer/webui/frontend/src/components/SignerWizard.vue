@@ -21,7 +21,6 @@
       <el-tag type="info" effect="light" round>第 {{ step + 1 }} / 2 步</el-tag>
     </div>
 
-    <!-- Step 1: 基础设置 -->
     <el-form v-show="step === 0" label-width="120px" class="wizard-form">
       <el-form-item label="任务名称" required>
         <el-input v-model="taskName" placeholder="例如 my_sign" />
@@ -36,7 +35,6 @@
       </el-form-item>
     </el-form>
 
-    <!-- Step 2: 签到任务列表 -->
     <div v-show="step === 1">
       <div class="task-toolbar">
         <span class="hint">已添加 {{ chats.length }} 个签到任务</span>
@@ -80,7 +78,6 @@
       </div>
     </template>
 
-    <!-- 任务编辑对话框 -->
     <el-dialog
       v-model="taskDialogVisible"
       :title="taskIndex === null ? '添加签到任务' : '编辑签到任务'"

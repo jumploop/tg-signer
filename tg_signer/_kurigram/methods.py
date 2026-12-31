@@ -30,8 +30,6 @@ class SafeGetForumTopics:
         seen_topic_ids = set()
 
         while True:
-            # 直接调 self.invoke 绕过了 kurigram 的 FloodWait 内置重试,
-            # 这里手动捕获并等待后重试,避免拉取论坛话题触发未处理的 FloodWait
             try:
                 result = await self.invoke(
                     raw.functions.messages.GetForumTopics(

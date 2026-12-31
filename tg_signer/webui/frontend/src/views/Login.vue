@@ -67,7 +67,6 @@ async function submit() {
 }
 
 onMounted(async () => {
-  // checkAuth 自带兜底、永不 reject
   const status = await checkAuth()
   if (!status.required) {
     ElMessage.info('本服务未启用授权码，无需登录')

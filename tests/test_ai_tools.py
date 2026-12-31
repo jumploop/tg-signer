@@ -114,12 +114,12 @@ def _tools_with_content(monkeypatch, content):
 @pytest.mark.parametrize(
     "content",
     [
-        None,  # content 为空
-        "",  # content 为空串
-        "我看不清这张图",  # 非 JSON
-        '{"reason": "随便选一个"}',  # 缺 option 字段
-        '{"option": "第一个"}',  # option 不是整数
-        "[1, 2, 3]",  # 顶层不是对象
+        None,
+        "",
+        "我看不清这张图",
+        '{"reason": "随便选一个"}',
+        '{"option": "第一个"}',
+        "[1, 2, 3]",
     ],
 )
 async def test_choose_option_by_image_returns_minus_one_on_bad_output(
@@ -168,7 +168,6 @@ def test_save_config_restricts_file_permissions(tmp_path, monkeypatch):
     assert calls[-1] == (final, 0o600), "最终配置文件权限未收紧"
     assert all(mode == 0o600 for _path, mode in calls), "存在未收紧的中间文件"
     assert all(path.parent == tmp_path for path, _mode in calls)
-    # 不留临时文件
     assert list(tmp_path.glob("*.tmp")) == []
 
 

@@ -155,7 +155,6 @@ async function refreshState() {
     workdir.value = data.workdir
     authRequired.value = data.auth_required
   } catch (error) {
-    /* 瞬时错误忽略 */
   }
 }
 
@@ -176,7 +175,6 @@ onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
 })
 onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
-// 切换页面时同步工作目录（基础设置页可能修改它）
 watch(
   () => route.name,
   () => {

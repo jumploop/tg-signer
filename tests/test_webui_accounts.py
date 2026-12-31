@@ -289,15 +289,6 @@ def test_account_user_file_is_never_left_half_written(tmp_path):
     assert not list(tmp_path.glob("webui_accounts.json.*")), "残留临时文件"
 
 
-# ---------------------------------------------------------------------------
-# 登录会话注册表：TTL 回收 + 并发安全
-#
-# 登录会话持有 daemon 线程 + 独立 event loop + 一个 Client。用户在 send_code
-# 之后直接关掉页面时没人回收，所以给会话加 TTL；注册表又被 FastAPI 线程池
-# 并发读写，所以所有访问必须过锁。
-# ---------------------------------------------------------------------------
-
-
 class _FakeLoginSession:
     """最小登录会话替身：只需要 ``created_at`` 与 ``close()``。"""
 
@@ -308,7 +299,6 @@ class _FakeLoginSession:
 
     def close(self):
         self.close_calls += 1
-        # 与真实实现一致：只有当注册表里还是自己时才摘除（幂等）。
         with account._LOGIN_SESSIONS_LOCK:
             if account.LOGIN_SESSIONS.get(self.account) is self:
                 account.LOGIN_SESSIONS.pop(self.account, None)
@@ -357,8 +347,6 @@ def test_close_all_login_sessions_reaps_fresh_sessions_too(clean_login_sessions)
     with account._LOGIN_SESSIONS_LOCK:
         account.LOGIN_SESSIONS.update({"fresh": fresh, "stale": stale})
 
-    # 前置条件：按 TTL 回收只抓到过期那个 —— 这就是旧实现在切目录时的全部行为，
-    # 新鲜会话活过了切换。
     assert account.prune_login_sessions() == ["stale"]
     assert fresh.close_calls == 0
 
@@ -419,9 +407,6 @@ def test_concurrent_send_login_code_leaves_no_orphan_session(
             self.created_at = time.monotonic()
             self.close_calls = 0
             created.append(self)
-            # 真实会话构造要起线程、走 pyrogram Client 初始化，耗时可观。
-            # 这里模拟这段延迟，把「弹出旧会话」与「登记新会话」之间的竞态窗口撑开，
-            # 否则两个线程未必能都挤进窗口里，测试会假通过。
             time.sleep(0.05)
 
         def close(self):
@@ -446,7 +431,6 @@ def test_concurrent_send_login_code_leaves_no_orphan_session(
         t.join()
 
     assert len(created) == 2, "两个请求各自建了会话"
-    # 后一个必须关掉前一个；不能有「建了但既没登记也没关闭」的。
     assert sum(s.close_calls for s in created) == 1, "存在未被关闭的孤儿会话"
     with account._LOGIN_SESSIONS_LOCK:
         registered = account.LOGIN_SESSIONS["acc"]
@@ -592,7 +576,6 @@ def test_login_session_close_is_idempotent_and_spares_newer_session(
         with account._LOGIN_SESSIONS_LOCK:
             assert "acc" not in account.LOGIN_SESSIONS
 
-        # 重复关闭必须幂等（收尾逻辑在 finally 里，loop 已经停了）。
         session.close()
 
         newer = _FakeLoginSession("acc")
@@ -604,15 +587,6 @@ def test_login_session_close_is_idempotent_and_spares_newer_session(
     finally:
         with account._LOGIN_SESSIONS_LOCK:
             account.LOGIN_SESSIONS.pop("acc", None)
-
-
-# ---------------------------------------------------------------------------
-# 二维码登录
-#
-# Telegram 拒绝下发短信/电话验证码时（公开 api_id 被限流、号码通道用尽），
-# 唯一还能走通的路径是用已登录设备扫码。后端负责「生成令牌 -> 等待扫码 ->
-# 过期重建」，前端只轮询状态。
-# ---------------------------------------------------------------------------
 
 
 def test_render_qr_svg_inlines_svg_without_xml_declaration():
@@ -758,14 +732,6 @@ def test_send_code_unavailable_error_explains_qr_fallback():
     assert "二维码登录" in message
 
 
-# ---------------------------------------------------------------------------
-# session 文件占用（database is locked）
-#
-# 回归：登录会话（尤其是扫码登录）在登录完成后仍握着 <account>.session 和
-# -journal，用户紧接着点「获取群组」就会拿到 database is locked。
-# ---------------------------------------------------------------------------
-
-
 class _DialogsClient:
     is_connected = True
 
@@ -888,15 +854,6 @@ def test_prune_login_sessions_keeps_actively_polled_qr_session(clean_login_sessi
 
     assert account.prune_login_sessions() == []
     assert session.close_calls == 0
-
-
-# ---------------------------------------------------------------------------
-# 登出：Client is already terminated
-#
-# 回归：pyrogram 的 log_out() 内部走 stop() -> terminate()，而 terminate()
-# 要求 client 已 initialize()；WebUI 只 connect() 就直接 log_out()，于是
-# 抛 ConnectionError("Client is already terminated")。
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

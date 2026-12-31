@@ -144,11 +144,6 @@ def test_sign_record_store_skips_ambiguous_legacy_json(tmp_path):
     assert summary.skipped_files == [record_file]
 
 
-# ---------------------------------------------------------------------------
-# 迁移：先落库再删源文件
-# ---------------------------------------------------------------------------
-
-
 def _legacy_file(workdir, task, date="2026-03-17"):
     path = workdir / "signs" / task / "sign_record.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,13 +170,11 @@ def test_migration_keeps_records_when_source_deletion_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(Path, "unlink", _always_fail)
 
-    # 删除失败不得让整批迁移失败，更不得回滚已写入的记录。
     summary = store.migrate_all_json_records(legacy_user_id="123456", remove_files=True)
 
     assert summary.migrated_records == 2
     assert store.load_records("aaa", "123456") != {}, "aaa 的记录被回滚丢失"
     assert store.load_records("bbb", "123456") != {}, "bbb 的记录被回滚丢失"
-    # 源文件仍在（没删成功就不该消失）
     assert a.is_file() and b.is_file()
 
 
@@ -202,7 +195,6 @@ def test_migration_reports_undeleted_files_instead_of_failing(tmp_path, monkeypa
     assert summary.removed_files == 0
     assert [p for p, _reason in summary.undeleted_files] == [a]
     assert "占用" in summary.undeleted_files[0][1]
-    # 记录确实落库了
     assert store.load_records("aaa", "123456") != {}
 
 
@@ -224,17 +216,9 @@ def test_migration_reports_unreadable_legacy_json_as_skipped(tmp_path):
     assert summary.migrated_records == 1
     assert good not in summary.skipped_files
     assert summary.skipped_files == [bad], "损坏文件未被报告为跳过"
-    # 损坏的文件绝不能被删除 —— 那是用户唯一的手工备份
     assert bad.is_file()
 
 
-# ---------------------------------------------------------------------------
-# 并发写:WebUI 进程与多个任务子进程会同时写同一份 data.sqlite3
-# ---------------------------------------------------------------------------
-
-
-# 8 x 200 是这个缺陷的复现强度:轮次太低(如 30)时旧实现也能侥幸通过,
-# 测试就失去判别力。代价是两条用例合计约 20s,属于有意承担的回归成本。
 _CONCURRENT_WRITERS = 8
 _CONCURRENT_ROUNDS = 200
 
@@ -305,11 +289,6 @@ def test_wal_switch_failure_is_tolerated(monkeypatch):
     SignRecordStore._enable_wal(FakeConn())
 
 
-# ---------------------------------------------------------------------------
-# 连接生命周期:必须显式关闭,不能等 gc 兜底
-# ---------------------------------------------------------------------------
-
-
 def _track_connections(monkeypatch) -> list[sqlite3.Connection]:
     """记录 `_connect()` 实际交付给调用方的连接,事后可检查其是否已关闭。"""
     opened: list[sqlite3.Connection] = []
@@ -325,8 +304,6 @@ def _track_connections(monkeypatch) -> list[sqlite3.Connection]:
 
 
 def _assert_all_closed(connections: list[sqlite3.Connection]) -> None:
-    # sqlite3.Connection 没有 `closed` 属性,关闭后执行 SQL 抛
-    # ProgrammingError 是唯一可靠的探针。
     for conn in connections:
         with pytest.raises(sqlite3.ProgrammingError):
             conn.execute("SELECT 1")
@@ -365,13 +342,10 @@ def test_migration_paths_close_their_connections(tmp_path, monkeypatch):
     opened = _track_connections(monkeypatch)
 
     assert store.import_json_file("linuxdo", "123456", record_file) == 1
-    # 同一份数据再迁一次：ON CONFLICT 上的「只有更新的记录才覆盖」使这次
-    # 一行都不会被改写，所以诚实地报告 0，而不是照抄提交给 executemany 的行数。
     assert store.migrate_all_json_records(legacy_user_id="123456").migrated_records == 0
 
     assert len(opened) == 2
     _assert_all_closed(opened)
-    # 数据本身不受影响（放在连接计数断言之后，避免多开一个连接）
     assert store.load_records("linuxdo", "123456") == {
         "2026-03-17": "2026-03-17T06:00:00+08:00"
     }

@@ -21,9 +21,6 @@ from .models import AutomationContext, Event
 
 logger = logging.getLogger("tg-signer")
 
-# 统一 handler 返回值语义：
-# - continue: 继续执行后续 handler
-# - stop/defer: 中断当前规则链
 HandlerResult = Literal["continue", "stop", "defer"]
 HandlerFn = Callable[
     [Event, AutomationContext, Dict[str, Any]], Awaitable[HandlerResult]
@@ -49,9 +46,6 @@ class _UDPProtocol(asyncio.DatagramProtocol):
     """内部使用的UDP协议处理类"""
 
     def error_received(self, exc):
-        # 用 logger 而不是 print：UDP 套接字错误走 print 只到 stdout，
-        # 在打包后的 CLI / multi-run 下通常根本没有可见的控制台，
-        # 于是「转发地址不可达」这类问题在 tg-signer 日志文件里完全看不到。
         logger.warning("UDP error received: %s", exc)
 
 
@@ -80,12 +74,8 @@ async def http_api_callback(f: HttpCallback, message: Message):
         )
 
 
-# 模板里允许的最大属性层级:``{message.text}`` 是文档化用法,
-# ``{message.chat.title}`` 也保留,再深就没有正当理由了。
 _MAX_TEMPLATE_ATTR_DEPTH = 2
 
-# `delay` handler 允许的最长等待。超过这个值几乎必然是配置写错（如多打了几
-# 个零），而它的后果是那条规则被永久占住，所以按上限截断并告警。
 _MAX_DELAY_SECONDS = 24 * 60 * 60
 
 
@@ -115,12 +105,6 @@ class _SafeTemplateFormatter(string.Formatter):
 
 _TEMPLATE_FORMATTER = _SafeTemplateFormatter()
 
-# 判断一段文本「是不是模板」：``{`` 后面紧跟标识符字符（字母/下划线）才算。
-# 用来把「模板没渲染出来」和「正文里本来就有花括号」区分开：HTTP 回调 /
-# server_chan 的 body 常常直接写 JSON（``{"key": "value"}``），``{`` 后面是
-# 引号，不是模板，必须原样发送。
-# 这里故意收得比合法字段更宽：``{message.__class__[x]}`` 这类被沙箱拒绝的
-# 形状也要判为「模板」，否则它会被当成普通文本原样发进群里。
 _TEMPLATE_REFERENCE_RE = re.compile(r"\{[A-Za-z_][^{}]*\}")
 
 
@@ -172,7 +156,6 @@ def render_template(text: Any, event: Event, ctx: AutomationContext) -> Any:
         rendered = _TEMPLATE_FORMATTER.vformat(text, (), mapping)
     except Exception as exc:  # noqa: BLE001
         if not _TEMPLATE_REFERENCE_RE.search(text):
-            # 没有模板引用，只是普通的花括号文本（如 JSON body），原样使用。
             return text
         raise TemplateRenderError(f"模板渲染失败: {text!r} ({exc})") from exc
     if mapping.missing:
@@ -214,7 +197,6 @@ def message_sender(message: Message) -> str:
 async def resolve_ai_input(
     event: Event, ctx: AutomationContext, params: Dict[str, Any]
 ) -> str:
-    # 显式 input 优先；若未提供，再根据 recent_limit 动态拼装上下文。
     input_text = params.get("input")
     if input_text is not None:
         return str(render_template(input_text, event, ctx))
@@ -237,13 +219,11 @@ async def resolve_ai_input(
 
     async def _fetch_history():
         msgs = []
-        # get_chat_history 通常返回新->旧,这里先按新->旧收集,reverse 后成旧->新
         async for msg in ctx.client.get_chat_history(chat_id, limit=recent_limit):
             msgs.append(msg)
         return msgs
 
     try:
-        # 走 worker 的统一限流 + FloodWait 重试
         messages = await ctx.worker._call_telegram_api(
             "ai_reply.get_chat_history", _fetch_history
         )
@@ -262,9 +242,6 @@ async def resolve_ai_input(
     texts.reverse()
     if as_bool(params.get("include_current", False)):
         current_text = message_text(event.message).strip()
-        # 当前消息通常就是历史里最新的一条:此时 lines[-1] 是 "[sender] 文本",
-        # 与 "[current] 文本" 永不相等(旧实现因此失效,当前消息被重复拼进 prompt)。
-        # 这里比对纯文本,已存在就不再追加。
         if current_text and (not texts or texts[-1] != current_text):
             lines.append(f"[current] {current_text}")
     if not lines:
@@ -279,7 +256,6 @@ async def resolve_ai_input(
 def resolve_blacklist_text(
     event: Event, ctx: AutomationContext, params: Dict[str, Any]
 ) -> str:
-    # 按优先级取过滤文本：text > source_var/source_vars > 当前消息。
     source_text = params.get("text")
     if source_text is not None:
         return str(render_template(source_text, event, ctx))
@@ -287,12 +263,6 @@ def resolve_blacklist_text(
     source_var = params.get("source_var")
     if source_var:
         if source_var not in ctx.vars:
-            # 变量不存在时必须**失败关闭**（抛异常 → 引擎记 ERROR 并中断该
-            # 规则），而不是拿空串去过滤。空串什么都匹配不到，于是过滤器
-            # 静默失效、后面的 send_text 照样把大模型输出发进群里。
-            # 这在文档化的 ai_reply(store_var) → blacklist_filter(source_var)
-            # → send_text 链里是最常见的失败：store_var 写错一个字母，
-            # 「广告/引流/返利」过滤就完全不起作用，且没有任何提示。
             raise ValueError(
                 f"blacklist_filter: 变量 {source_var!r} 不存在，无法判断内容，"
                 f"已中止该规则（可用变量: {sorted(ctx.vars)}）"
@@ -346,11 +316,6 @@ def load_plugins(handlers_dir: Path, logger: logging.Logger) -> None:
             logger.warning(f"插件加载失败: {path} ({exc})")
             continue
         except (SystemExit, KeyboardInterrupt) as exc:
-            # `except Exception` 抓不到 SystemExit / KeyboardInterrupt：插件在
-            # 模块顶层调用 sys.exit()（或 import 到会调 sys.exit 的库）时，
-            # 异常会直接穿过 load_plugins —— 而它由 UserAutomation.run 调用且
-            # 没有任何保护，结果是一个坏插件文件把**整个进程**里所有自动化
-            # 任务一起带走。这里按「加载失败」处理，只跳过这个文件。
             logger.warning(f"插件在导入时退出，已跳过: {path} ({exc!r})")
             continue
         handlers = getattr(module, "HANDLERS", None)
@@ -364,10 +329,6 @@ def load_plugins(handlers_dir: Path, logger: logging.Logger) -> None:
             if not callable(fn):
                 logger.warning(f"插件handler不可调用，跳过: {name}")
                 continue
-            # 只接受 async handler：引擎一律 `await handler(...)`，同步函数
-            # 会在此处直接 TypeError「object str can't be used in 'await'
-            # expression」，而且是在规则执行到这一步时才炸 —— 错误信息里完全
-            # 看不到是哪个 handler、哪个文件。
             if not asyncio.iscoroutinefunction(fn):
                 logger.warning(f"插件handler不是async，跳过: {name} ({path.name})")
                 continue
@@ -443,8 +404,6 @@ async def _send_text_message(
     return "continue"
 
 
-# extract_regex 未显式指定 var 时使用的默认变量名。必须是一个能写成 {name}
-# 引用的标识符 —— 数字开头的名字在 str.format 里是位置字段，永远引用不到。
 _EXTRACT_REGEX_DEFAULT_VAR = "extracted"
 
 
@@ -473,11 +432,6 @@ async def extract_regex(
     except Exception:  # noqa: BLE001
         value = match.group(0)
     if not var:
-        # 原来这里退化成 var = str(group)，也就是把结果写进名为 "1" 的变量 ——
-        # 而 "{1}" 在 str.format 里是**位置字段**（不是变量名），没有任何方式能
-        # 引用到它。extract_regex 于是既没报错也没产出可用结果：规则链照常往下
-        # 走，只是用户写下的捕获结果永远用不上。这个默认值是纯损失。
-        # 现改为一个能被模板引用的名字，并告警让用户知道自己该显式写 var。
         var = _EXTRACT_REGEX_DEFAULT_VAR
         ctx.log(
             f"extract_regex: 未指定 var，结果写入默认变量 {var!r}"
@@ -507,7 +461,6 @@ async def ai_reply(
     result = await ctx.worker.get_ai_tools().get_reply(prompt, text)
     store_var = params.get("store_var") or params.get("output_var")
     if store_var:
-        # store_var/output_var 语义：只写变量，不直接发送。
         ctx.vars[store_var] = result
         ctx.log(f"ai_reply: 已写入变量 {store_var}", level="DEBUG")
         return "continue"
@@ -536,8 +489,6 @@ async def blacklist_filter(
     matched_text = text.lower() if ignore_case else text
     keywords = params.get("keywords") or []
     if isinstance(keywords, str):
-        # 裸字符串必须整体当成一个关键词:否则 "abcd" 会退化成 4 个单字符关键词,
-        # 含 "a" 的正常文本会被误杀。
         keywords = [keywords]
     elif not isinstance(keywords, (list, tuple, set)):
         ctx.log(
@@ -547,8 +498,6 @@ async def blacklist_filter(
         keywords = []
     for kw in keywords:
         if not isinstance(kw, str):
-            # YAML 不带引号的 - 123 会解析成 int，kw.lower() 直接 AttributeError，
-            # 而它发生在规则执行途中（前面几条 handler 已经跑过了）。
             ctx.log(
                 f"blacklist_filter: 跳过非字符串关键词 {kw!r} ({type(kw).__name__})",
                 level="WARNING",
@@ -583,11 +532,6 @@ async def delay(
         seconds = float(seconds)
     except (TypeError, ValueError):
         seconds = 0
-    # nan / inf / 超大值与「等一会儿」都不是一回事：
-    # sleep(inf) 永不返回，sleep(nan) 立刻返回；而 handler 是被 engine 的
-    # 独立 task 执行的，任务会一直持有该规则的 asyncio.Lock（engine 里
-    # async with self._rule_lock(rule.id)），于是**这条规则之后的所有触发都
-    # 排在这个永不结束的任务后面**，规则等于永久死亡，日志里还没有任何错误。
     if seconds != seconds or seconds in (float("inf"), float("-inf")):
         ctx.log(
             f"delay: seconds 不是有限数值，已跳过等待: {params.get('seconds')!r}",
@@ -653,7 +597,6 @@ async def external_forward(
             try:
                 await udp_forward(cfg, event.message)
             except Exception as exc:  # noqa: BLE001
-                # 单个目标失败不得中断后续目标,也不应打断整条 handler 链。
                 failure_count += 1
                 ctx.log(f"external_forward: UDP转发失败 ({exc})", level="WARNING")
                 continue
@@ -704,9 +647,7 @@ async def server_chan(
 async def schedule_next(
     event: Event, ctx: AutomationContext, params: Dict[str, Any]
 ) -> HandlerResult:
-    # 默认回落为当前触发器。
     target_trigger_id = params.get("trigger_id") or event.trigger_id
-    # 先解析基础 delay，再叠加 offset，最终写入 next_run_at。
     try:
         delay_seconds = float(params.get("delay_seconds") or 0)
     except (TypeError, ValueError):
@@ -755,12 +696,6 @@ async def store_state(
     if isinstance(keys, str):
         keys = [keys]
     if keys:
-        # 只写入**已经存在**的键。原来用 ctx.vars.get(k)（没有默认值），于是
-        # 尚未产生的键会被存成 None：state.json 里多出一堆 null，下次
-        # load_state 把 None 灌回 ctx.vars 后，该键就「存在」了，
-        # 未产生的键若被存为 None，模板会直接渲染出字符串 "None"
-        # 并发到群里。这在「extract_regex 先失败 / ai_reply 还没跑」的首轮
-        # 是很常见的路径。
         stored = {k: ctx.vars[k] for k in keys if k in ctx.vars}
         absent = [k for k in keys if k not in ctx.vars]
         if absent:
@@ -797,9 +732,6 @@ async def random_pick(
 ) -> HandlerResult:
     choices = params.get("choices") or []
     if isinstance(choices, str):
-        # YAML `choices: "hello world"` 本该是列表。list("hello world") 会把它
-        # 拆成单个字符，于是随机「发一条消息」变成了随机发一个字母，而日志
-        # 看起来完全正常。这里退化成「把整串当成唯一选项」，并把问题说清楚。
         ctx.log(
             f"random_pick: choices 是字符串而非列表，已按单个选项处理: {choices!r}",
             level="WARNING",

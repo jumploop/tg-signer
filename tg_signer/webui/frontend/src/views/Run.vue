@@ -179,7 +179,6 @@ async function refresh() {
     taskNamesByKey.value = runData.data.task_names || {}
     accounts.value = accData.data
   } catch (error) {
-    /* 轮询期间忽略瞬时错误 */
   }
 }
 

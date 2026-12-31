@@ -44,7 +44,7 @@ class AutomationHarness(UserAutomation):
         self._workdir = tmp_path
         self._tasks_dir = "automations"
         self.logger = logging.getLogger("tg-signer")
-        _ = self.task_dir  # 触发目录创建
+        _ = self.task_dir
         self._state = None
         self._state = RuleStateStore(self.task_dir / "state.json", self.logger)
         self._tick_seconds = 1.0
@@ -180,7 +180,6 @@ def test_match_filter_invalid_regex_does_not_break_rule_chain(tmp_path):
     worker = make_worker(tmp_path)
     msg = DummyMessage(text="Hello World", chat=DummyChat(id=1))
 
-    # 修复前：re.error 直接冒泡出 _match_filter；修复后：捕获并返回 False。
     assert not worker._match_filter(
         FilterConfig(text_rule="regex", text_value="("), msg
     )
@@ -189,7 +188,6 @@ def test_match_filter_invalid_regex_does_not_break_rule_chain(tmp_path):
 def test_match_filter_catastrophic_regex_is_rejected_fast(tmp_path):
     """灾难性回溯正则应被形态检查拦下，而不是把事件循环卡住若干秒。"""
     worker = make_worker(tmp_path)
-    # 24 个 a 后跟非匹配字符：朴素 re.search(r"(a+)+$", ...) 需约 2s。
     msg = DummyMessage(text="a" * 24 + "!", chat=DummyChat(id=1))
 
     started = time.monotonic()
@@ -223,11 +221,9 @@ def test_match_filter_caps_regex_subject_length(tmp_path):
     worker = make_worker(tmp_path)
     pattern = FilterConfig(text_rule="regex", text_value="NEEDLE")
 
-    # 关键词在上限内 → 命中。
     assert worker._match_filter(
         pattern, DummyMessage(text="NEEDLE" + "x" * 9000, chat=DummyChat(id=1))
     )
-    # 关键词被推到上限之外（8KB 之后）→ 截断后不再命中，避免无上限的回溯开销。
     assert not worker._match_filter(
         pattern, DummyMessage(text="x" * 9000 + "NEEDLE", chat=DummyChat(id=1))
     )
@@ -252,7 +248,6 @@ def test_match_message_trigger_and_user(tmp_path):
     trigger = MessageTriggerConfig(type="message", params={"from_user_ids": ["me"]})
     assert not worker._match_message_trigger(trigger, msg)
 
-    # 无发送者的消息（频道帖/服务消息）不应命中任何 from_user_ids 过滤。
     anonymous = DummyMessage(text="post", chat=chat, from_user=None)
     trigger = MessageTriggerConfig(
         type="message", params={"from_user_ids": ["neo", "me"]}
@@ -363,12 +358,8 @@ async def test_timer_schedule_next_override(tmp_path, monkeypatch):
 
     import tg_signer.automation.engine as engine
 
-    # 固定当前时间，避免定时循环受真实时间影响。
-    # 必须走 monkeypatch：直接给模块属性赋值不会回退，会把 get_now 泄漏给
-    # 后续所有用例（整个 engine 模块的"现在"被永久钉死在 2024-01-01）。
     monkeypatch.setattr(engine, "get_now", lambda: now)
 
-    # 运行一次 timer_loop 周期后取消，模拟单轮触发
     task = asyncio.create_task(worker.timer_loop())
     await asyncio.sleep(0.01)
     task.cancel()
@@ -441,11 +432,6 @@ async def test_on_edited_message_matches_message_trigger(tmp_path):
     assert events == [("r1", "edited_message", 1)]
 
 
-# ---------------------------------------------------------------------------
-# 回归：一条规则对同一条消息只跑一次 + 规则链不阻塞 pyrogram 调度协程
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_multiple_matching_triggers_run_chain_once(tmp_path):
     """同一条消息命中同规则的多个 trigger 时，handler 链只执行一次。
@@ -511,9 +497,7 @@ async def test_slow_handler_does_not_block_pyrogram_dispatcher(tmp_path):
     handlers_mod._REGISTRY["_test_slow"] = slow_handler
     msg = DummyMessage(text="hi", chat=DummyChat(id=1, username="room"))
     try:
-        # on_message 必须在慢 handler 结束前就返回。
         await asyncio.wait_for(worker.on_message(None, msg), timeout=0.05)
-        # 而它确实被调度起来了。
         await asyncio.wait_for(started.wait(), timeout=1)
         await worker.drain()
     finally:
@@ -536,7 +520,6 @@ async def test_rule_state_updates_are_not_lost_under_concurrency(tmp_path):
 
     async def bump_handler(_event, ctx, _params):
         ctx.vars["n"] = ctx.vars.get("n", 0) + 1
-        # 放大竞态窗口：若读-改-写没有串行化，两边会同时读到同一个旧值。
         await asyncio.sleep(0.01)
 
     handlers_mod._REGISTRY["_test_bump"] = bump_handler
@@ -578,11 +561,6 @@ def test_trigger_rejects_legacy_flatten_fields():
                 "handlers": [{"handler": "send_text", "params": {"text": "ok"}}],
             }
         )
-
-
-# ---------------------------------------------------------------------------
-# 触发器类型清单：引擎与 config 必须一一对应
-# ---------------------------------------------------------------------------
 
 
 def test_engine_drives_every_declared_trigger_type():
@@ -628,11 +606,6 @@ def test_iter_triggers_filter_by_type_keeps_the_original_index(tmp_path):
     assert list(worker._iter_triggers(rule, STARTUP_TRIGGER_TYPE)) == []
 
 
-# ---------------------------------------------------------------------------
-# B1: 后台任务必须在 client 启动之后创建
-# ---------------------------------------------------------------------------
-
-
 class FakeApp:
     """最小 client 替身：记录是否已经进入 ``async with``。"""
 
@@ -641,8 +614,6 @@ class FakeApp:
         self.handlers: list[tuple] = []
 
     async def __aenter__(self):
-        # 让出一次控制权：修复前 startup 任务在 __aenter__ 之前就已创建，
-        # 会在这一步抢跑并看到 entered=False。
         await asyncio.sleep(0)
         self.entered = True
         return self
@@ -665,7 +636,7 @@ async def test_background_tasks_start_after_client_is_started(tmp_path, monkeypa
     worker = make_worker(tmp_path)
     app = FakeApp()
     worker.app = app
-    worker.user = object()  # 跳过登录
+    worker.user = object()
     worker.load_config = lambda cfg_cls=None: AutomationConfig(  # type: ignore[method-assign]
         rules=[
             RuleConfig(
@@ -684,7 +655,6 @@ async def test_background_tasks_start_after_client_is_started(tmp_path, monkeypa
     worker._run_rule = probe_run_rule  # type: ignore[method-assign]
 
     async def fake_idle():
-        # 等 startup 任务执行完再退出（真实 idle() 会永久阻塞）。
         for _ in range(200):
             if observed:
                 return
@@ -730,15 +700,9 @@ async def test_background_tasks_are_cancelled_on_exit(tmp_path, monkeypatch):
     worker.timer_loop = tracked_timer_loop  # type: ignore[method-assign]
 
     await worker.run()
-    # 取消是异步投递的，让事件循环把 CancelledError 送进去。
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert running == [True, False]
-
-
-# ---------------------------------------------------------------------------
-# B2: 仅构造 worker 不应创建任务目录（state 懒加载）
-# ---------------------------------------------------------------------------
 
 
 def test_constructing_worker_does_not_create_task_dir(tmp_path):
@@ -755,7 +719,6 @@ def test_constructing_worker_does_not_create_task_dir(tmp_path):
     assert worker._state is None
     assert not (workdir / "automations").exists()
 
-    # 首次访问 state 时才真正落盘到任务目录。
     assert worker.state is not None
     assert (workdir / "automations" / "my_task" / "state.json").parent.is_dir()
 
@@ -770,11 +733,6 @@ def test_list_task_names_is_read_only(tmp_path):
     (workdir / "automations" / "loose_file").write_text("x", encoding="utf-8")
 
     assert UserAutomation.list_task_names(workdir) == ["a_task", "b_task"]
-
-
-# ---------------------------------------------------------------------------
-# B4: export → import 往返不得按错误格式落盘
-# ---------------------------------------------------------------------------
 
 
 def _timer_rule(rule_id):
@@ -812,8 +770,6 @@ async def test_timer_schedule_advances_even_when_rule_raises(tmp_path, monkeypat
         raise RuntimeError("handler chain exploded")
 
     monkeypatch.setattr(engine, "_run_rule", boom)
-    # 用 load_config 替换（与本文件其它用例一致）：直接 setattr(config) 会先读
-    # 属性、进而触发 load_config() -> reconfig() 的交互式输入。
     monkeypatch.setattr(
         engine,
         "load_config",
@@ -922,7 +878,7 @@ async def test_unhashable_handler_result_does_not_skip_persistence(
     async def dict_handler(_event, ctx, _params):
         calls.append("dict")
         ctx.vars["from_plugin"] = 1
-        return {"status": "ok"}  # 不可哈希
+        return {"status": "ok"}
 
     async def next_handler(_event, _ctx, _params):
         calls.append("next")
@@ -952,7 +908,6 @@ async def test_unhashable_handler_result_does_not_skip_persistence(
         handlers_mod._REGISTRY.pop("_test_dict_result", None)
         handlers_mod._REGISTRY.pop("_test_next", None)
 
-    # 插件写入的变量必须落盘，且不可哈希的返回值不再中断 handler 链
     assert engine.state.get_rule_vars("r1").get("from_plugin") == 1
     assert calls == ["dict", "next"]
 
@@ -982,11 +937,10 @@ def test_yaml_task_export_import_roundtrip_stays_loadable(tmp_path):
     )
 
     exported = worker.export()
-    assert "rules:" in exported  # 导出的确实是 YAML 原文
+    assert "rules:" in exported
 
     worker.import_(exported)
 
-    # 修复前：YAML 文本被写进 config.json，遮蔽 config.yaml 且解析失败。
     assert not (worker.task_dir / "config.json").exists()
     cfg = worker.load_config()
     assert [rule.id for rule in cfg.rules] == ["r1"]
@@ -1025,11 +979,6 @@ def test_import_invalid_text_raises_clear_error(tmp_path):
         worker.import_("这不是配置: [[[")
 
 
-# ---------------------------------------------------------------------------
-# B6: 用户名匹配大小写
-# ---------------------------------------------------------------------------
-
-
 def test_chat_username_matching_is_case_insensitive_by_default(tmp_path):
     """Telegram 用户名大小写不敏感：@MyChannel 必须命中配置里的 @mychannel。"""
     worker = make_worker(tmp_path)
@@ -1041,7 +990,6 @@ def test_chat_username_matching_is_case_insensitive_by_default(tmp_path):
     assert worker._match_message_trigger(trigger, msg)
     assert worker._match_filter(FilterConfig(chat_id="@mychannel"), msg)
 
-    # ignore_case=False 时保持大小写敏感，避免把开关做成死字段。
     strict_trigger = MessageTriggerConfig(
         type="message", params={"chat_id": "@mychannel", "ignore_case": False}
     )
@@ -1049,11 +997,6 @@ def test_chat_username_matching_is_case_insensitive_by_default(tmp_path):
     assert not worker._match_filter(
         FilterConfig(chat_id="@mychannel", ignore_case=False), msg
     )
-
-
-# ---------------------------------------------------------------------------
-# B7: store_state(keys=[...]) 必须真正生效
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
