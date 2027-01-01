@@ -23,13 +23,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: cli
-            tag_suffix: ''
-            latest_tag: latest
 
     steps:
       - name: Checkout repository
@@ -64,11 +57,11 @@ jobs:
 
           {
             echo "revision=$(git rev-parse HEAD)"
-            echo "version_tag=${ref_name}${{ matrix.tag_suffix }}"
+            echo "version_tag=${ref_name}"
             echo "tags<<EOF"
-            echo "${image}:${ref_name}${{ matrix.tag_suffix }}"
+            echo "${image}:${ref_name}"
             if [[ "${EVENT_NAME}" == "push" && "${ref_name}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "${image}:${{ matrix.latest_tag }}"
+              echo "${image}:latest"
             fi
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
@@ -86,12 +79,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push ${{ matrix.target }} image
+      - name: Build and push image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./docker/GHCR.Dockerfile
-          target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           push: true
