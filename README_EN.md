@@ -31,7 +31,7 @@ tg-signer serve
 ```
 
 1. Open <http://127.0.0.1:8080/console/> and paste the token from `.signer/api.token`. By default, the server creates this file on first start.
-2. Sign in to Telegram from Overview. Open Configs → Check-in and choose the Daily check-in or Button check-in example.
+2. Sign in to Telegram from Overview with a phone code, QR code or session string. Open Configs → Check-in and choose the Daily check-in or Button check-in example.
 3. Choose a chat and adapt the command and button text to your bot. Preview the schedule, then select Validate and Save config.
 4. Choose Run once or Start task. Review the account and actions before confirming. Click a task in Tasks to see its log.
 

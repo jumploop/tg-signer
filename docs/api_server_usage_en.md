@@ -22,7 +22,7 @@ The console opens in Chinese for Chinese browser locales and in English otherwis
 ## Sign in to Telegram
 
 Open Accounts, add a local account name and enter your phone number, verification code and two-step password if enabled.
-You can also import a Kurigram session string. Only submit credentials to a trusted local server or over HTTPS.
+You can also choose QR code sign-in and scan the code with Telegram, or import a Kurigram session string. Only submit credentials to a trusted local server or over HTTPS.
 
 You can start editing a configuration before signing in. If you have no accounts, choosing a chat or member opens the sign-in dialog and preserves the draft.
 
@@ -46,6 +46,7 @@ The working directory retains configurations, caches and check-in records in eve
 
 All three task types support form and JSON editing. Automation looks for `config.json`, `config.yaml` and `config.yml` in that order. Edit the YAML source directly to preserve comments.
 Validate checks the configuration format. Simulate message tests monitor and automation rules against a draft without sending messages, calling AI or running handlers.
+Configuration names are unique within each task type: creating, copying or importing a duplicate name adjusts it with a numeric suffix, renaming to an existing name is rejected, and existing configurations are never overwritten.
 
 When upgrading an automation with a legacy `state.json` that has no user ID, run it with the original Telegram account first. The first user inherits that state. Other users get separate state files.
 

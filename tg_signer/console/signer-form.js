@@ -4,10 +4,11 @@ import { advanced, examples, revealExample, scheduleFields } from "./config-fiel
 
 const ACTIONS = [msg("plainText"), msg("sendDice"), msg("clickButton"), msg("imageAnswer"), msg("mathAnswer")];
 const DICE = ["🎲", "🎯", "🏀", "⚽", "🎳", "🎰"];
+const DEFAULT_TEXT = "签到";
 const row = (...children) => el("div", { className: "signer-row" }, ...children);
 const button = (text, onClick) => el("button", { type: "button", className: "text-button", onClick }, text);
 
-function newChat(target = {}, actions = [{ action: 1, text: "" }]) {
+function newChat(target = {}, actions = [{ action: 1, text: DEFAULT_TEXT }]) {
   return { chat_id: "", ...target, actions, action_interval: 1 };
 }
 
@@ -18,7 +19,7 @@ function select(options, value, onChange) {
   return control;
 }
 
-export function renderSignerForm(root, config, { changed, chooseChat, suggestName, timezone, previewCron }) {
+export function renderSignerForm(root, config, { changed, chooseChat, suggestName, suggestChatName, timezone, previewCron }) {
   const edited = () => changed(config);
   function input(model, key, label, attrs = {}) {
     const control = el("input", { ...attrs, value: model[key] ?? "" });
@@ -43,7 +44,8 @@ export function renderSignerForm(root, config, { changed, chooseChat, suggestNam
     const type = select(ACTIONS.map((name, i) => [i + 1, name]), action.action, (value) => {
       const kind = Number(value);
       const next = { action: kind };
-      if (kind === 1 || kind === 3) next.text = action.text ?? "";
+      if (kind === 1) next.text = action.text ?? DEFAULT_TEXT;
+      if (kind === 3) next.text = action.text ?? "";
       if (kind === 2) next.dice = DICE[0];
       if (kind === 4 || kind === 5) next.prompt = action.prompt ?? null;
       steps[index] = next;
@@ -87,6 +89,7 @@ export function renderSignerForm(root, config, { changed, chooseChat, suggestNam
     chooseChat((target) => {
       if (chat) Object.assign(chat, target);
       else config.chats.push(newChat(target));
+      suggestChatName(target);
       redrawChats(chat || config.chats.at(-1));
     }, {});
   }
@@ -118,7 +121,7 @@ export function renderSignerForm(root, config, { changed, chooseChat, suggestNam
         input(chat, "name", msg("chatNote"), { placeholder: msg("chatNoteHint") })),
       actions,
       el("button", { type: "button", className: "text-button add-action", onClick: () => {
-        chat.actions.push({ action: 1, text: "" });
+        chat.actions.push({ action: 1, text: DEFAULT_TEXT });
         updateActions();
         $(".action-row:last-of-type textarea", actions).focus();
       } }, msg("addAction")),

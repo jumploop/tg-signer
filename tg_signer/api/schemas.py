@@ -62,6 +62,14 @@ class PhoneLoginRequest(AccountRequest):
     replace: bool = False
 
 
+class QrLoginRequest(AccountRequest):
+    replace: bool = False
+
+
+class QrPasswordRequest(ApiModel):
+    password: SecretStr = Field(min_length=1)
+
+
 class SessionImportRequest(AccountRequest):
     session_string: SecretStr = Field(min_length=1)
     replace: bool = False

@@ -44,12 +44,14 @@ dev = [
     "fastapi",
     "uvicorn",
     "pyyaml",
+    "qrcode",
 ]
 
 [project.optional-dependencies]
 api = [
     "fastapi",
-    "uvicorn"
+    "uvicorn",
+    "qrcode"
 ]
 speedup = [
     "tgcrypto"

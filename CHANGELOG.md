@@ -2,6 +2,14 @@
 
 ## 版本变动日志
 
+### 0.11.1
+
+基于上游 `0.11.0` 的本地发布：
+
+- API Server 与内置控制台支持二维码扫码登录：`POST /api/v1/accounts/qr-login` 生成二维码，`GET /api/v1/accounts/qr-login/{qr_id}` 轮询状态，`POST /api/v1/accounts/qr-login/{qr_id}` 提交两步验证密码，`DELETE /api/v1/accounts/qr-login/{qr_id}` 取消。二维码以内联 SVG 返回，`[api]` 依赖新增 `qrcode`
+- 控制台配置默认值：选择对话后按 `sign_<群名>_<16位随机hex>`（自动化 `auto_`、监控 `monitor_`）生成配置名，重名时重新生成；发送内容默认填入「签到」，新签到配置的随机延迟在 100–900 秒之间随机生成
+- 配置名称保持唯一：新建重名配置自动追加序号，服务端 `PUT` 带 `create=true` 时原子拒绝重复创建（返回 `409 name_taken`）；重命名、复制和导入也会查重
+
 ### 0.11.0（fork 同步上游）
 
 同步上游 `amchii/tg-signer` 的 `0.11.0`（`ee84c58`），并保留本地定制：

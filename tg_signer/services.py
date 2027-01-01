@@ -376,20 +376,35 @@ def save_config(
     name: str,
     content: dict[str, Any] | str | BaseJSONConfig,
     workdir: Path | str,
+    *,
+    create: bool = False,
 ) -> ConfigEntry:
     cfg = validate_config(kind, content)
     path = config_path(kind, name, workdir)
+    if create:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            raise FileExistsError(name) from None
     # 新配置按提交格式保存；编辑已有配置保持文件名和读取优先级。
     yaml_source = None
-    if kind == "automation" and isinstance(content, str) and not path.exists():
-        path = path.with_suffix(".yaml")
-    if path.suffix in (".yaml", ".yml"):
-        yaml_source = (
-            content if isinstance(content, str) else dump_yaml(cfg.to_jsonable())
-        )
-        atomic_text_write(path, yaml_source)
-    else:
-        atomic_json_write(path, cfg.to_jsonable())
+    try:
+        if kind == "automation" and isinstance(content, str) and not path.exists():
+            path = path.with_suffix(".yaml")
+        if path.suffix in (".yaml", ".yml"):
+            yaml_source = (
+                content if isinstance(content, str) else dump_yaml(cfg.to_jsonable())
+            )
+            atomic_text_write(path, yaml_source)
+        else:
+            atomic_json_write(path, cfg.to_jsonable())
+    except Exception:
+        if create:
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+        raise
     return ConfigEntry(
         name=validate_resource_name(name),
         path=path,

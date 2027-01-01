@@ -56,7 +56,7 @@ function ruleExamples(automation) {
   ];
 }
 
-export function renderRules(root, kind, config, { changed, chooseChat, chooseMembers, suggestName, timezone, previewCron }) {
+export function renderRules(root, kind, config, { changed, chooseChat, chooseMembers, suggestName, suggestChatName, timezone, previewCron }) {
   const automation = kind === "automation";
   const rules = automation ? config.rules : config.match_cfgs;
   if (!Array.isArray(rules)) throw uiError(automation ? msg("rulesInvalid") : msg("monitorsInvalid"));
@@ -127,6 +127,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
     return el("div", { className: "inline-field" }, control, button(msg("chooseChat"), () => {
       chooseChat((chat) => {
         model[key] = chat.chat_id;
+        suggestChatName(chat);
         $("input", control).value = chat.chat_id;
         $("input", control).dispatchEvent(new Event("input", { bubbles: true }));
       });

@@ -2185,3 +2185,26 @@ input[type=checkbox] { accent-color: var(--green); }
   .inline-field:lang(en) { grid-template-columns: minmax(0, 1fr); }
   .inline-field:lang(en):has(#config-error) > button { margin-top: 0; }
 }
+
+.login-qr {
+  display: grid;
+  justify-items: center;
+  padding: 14px;
+  background: #fff;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+}
+
+.login-qr:empty { display: none; }
+
+.login-qr svg {
+  display: block;
+  width: min(220px, 100%);
+  height: auto;
+  aspect-ratio: 1;
+}
+
+#login-qr-status {
+  margin: 0;
+  text-align: center;
+}

@@ -52,6 +52,15 @@ def test_automation_configs(client, api_settings):
     assert client.get(CONFIGS).json() == []
 
 
+def test_create_config_rejects_duplicate_name(client):
+    path = "/api/v1/configs/signer/daily"
+    assert client.put(path + "?create=true", json=signer_payload()).status_code == 200
+    duplicate = client.put(path + "?create=true", json=signer_payload())
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "name_taken"
+    assert client.put(path, json=signer_payload()).status_code == 200
+
+
 def test_automation_yaml_round_trip(api_settings, client):
     pytest.importorskip("yaml")
     directory = api_settings.workdir / "automations" / "welcome"

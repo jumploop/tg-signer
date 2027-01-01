@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -94,6 +95,14 @@ def console(
 def save_config(page):
     page.click("#save-config")
     expect(page.locator("#config-status")).to_contain_text("已保存")
+
+
+def open_extra(page, label):
+    details = page.locator(
+        "details.extra-fields", has=page.locator("summary", has_text=label)
+    )
+    if not details.evaluate("node => node.open"):
+        details.locator("summary").click()
 
 
 @pytest.mark.parametrize("console_locale", ["en-US"])
@@ -228,7 +237,7 @@ def test_create_check_in_and_read_logs(console, telegram_server):
     page.click("#choose-chat")
     page.get_by_label("发送内容", exact=True).fill("checkin")
     page.get_by_label("动作间隔（秒）", exact=True).fill("0")
-    page.get_by_text("随机延迟与对话间隔", exact=True).click()
+    open_extra(page, "随机延迟与对话间隔")
     page.get_by_label("对话间隔（秒）", exact=True).fill("0")
     save_config(page)
     page.click("#run-config")
@@ -249,6 +258,52 @@ def test_create_check_in_and_read_logs(console, telegram_server):
     (sent,) = telegram_server.calls(raw.functions.messages.SendMessage)
     assert sent.message == "checkin"
     assert sent.reply_to.reply_to_msg_id == 7
+
+
+def test_check_in_defaults_from_selected_chat(console, telegram_server):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.click("#add-chat")
+    page.select_option("#chat-list", index=0)
+    page.click("#choose-chat")
+    expect(page.locator("#config-name")).to_have_value(
+        re.compile(r"^sign_Test_forum_[0-9a-f]{16}$")
+    )
+    expect(page.get_by_label("发送内容", exact=True)).to_have_value("签到")
+    delay = page.get_by_label("随机延迟（秒）", exact=True).first
+    expect(delay).to_be_visible()
+    assert 100 <= int(delay.input_value()) <= 900
+    page.click("#json-mode")
+    data = json.loads(page.locator("#config-editor").input_value())
+    assert 100 <= data["random_seconds"] <= 900
+    assert data["chats"][0]["actions"] == [{"action": 1, "text": "签到"}]
+    assert not telegram_server.calls(raw.functions.messages.SendMessage)
+
+
+def test_duplicate_config_names_are_avoided(console):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.fill("#config-name", "daily")
+    page.click("#add-chat")
+    page.select_option("#chat-list", index=0)
+    page.click("#choose-chat")
+    save_config(page)
+    expect(page.locator("#config-name")).to_have_value("daily")
+
+    page.click("#new-config")
+    page.fill("#config-name", "daily")
+    page.click("#add-chat")
+    page.select_option("#chat-list", index=0)
+    page.click("#choose-chat")
+    expect(page.locator("#config-name")).to_have_value("daily")
+    save_config(page)
+    expect(page.locator("#config-name")).to_have_value("daily 2")
+    expect(page.locator("#config-list")).to_contain_text("daily")
+    expect(page.locator("#config-list")).to_contain_text("daily 2")
+
+    page.once("dialog", lambda dialog: dialog.accept("daily"))
+    page.click("#rename-config")
+    expect(page.locator("#config-status")).to_contain_text("已存在同名配置")
 
 
 @pytest.mark.parametrize("console", [()], indirect=True)
@@ -333,7 +388,7 @@ def test_check_in_example_schedule_and_inline_errors(console, telegram_server):
     page.click("#validate-config")
     expect(page.locator("#config-error")).to_contain_text("Cron")
     cron.fill("0 8,16 * * *")
-    page.get_by_text("随机延迟与对话间隔", exact=True).click()
+    open_extra(page, "随机延迟与对话间隔")
     delay = page.get_by_label("随机延迟（秒）", exact=True).first
     delay.fill("-1")
     page.get_by_text("随机延迟与对话间隔", exact=True).click()

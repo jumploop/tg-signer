@@ -690,22 +690,57 @@ async function refreshAccounts() {
 
 const loginDialog = $("#login-dialog");
 let loginId;
+let qrId;
+let qrTimer;
+let qrPasswordStep = false;
+
+function stopQrPoll() {
+  if (qrTimer) clearTimeout(qrTimer);
+  qrTimer = null;
+}
+
+function resetQr() {
+  stopQrPoll();
+  qrId = null;
+  qrPasswordStep = false;
+  const image = $("#login-qr-image");
+  image.replaceChildren();
+  delete image.dataset.url;
+  setText($("#login-qr-status"), "");
+  $("#login-qr-field").hidden = true;
+}
+
+function renderQr(container, svg) {
+  container.replaceChildren();
+  if (!svg) return;
+  const node = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
+  if (node && node.nodeName === "svg") container.append(document.importNode(node, true));
+}
 
 function showLoginStep(step) {
   const [label, type, placeholder, submit] = {
     phone: [msg("phone"), "tel", "+86…", msg("sendCode")],
+    qr: [msg("qrCode"), "text", "", msg("showQr")],
     session_string: ["Session String", "password", msg("sessionPlaceholder"), msg("verifyImport")],
     code: [msg("verificationCode"), "text", msg("enterCode"), msg("verify")],
     password: [msg("twoStep"), "password", msg("enterPassword"), msg("login")],
   }[step];
+  const qr = step === "qr";
+  const password = step === "password";
+  qrPasswordStep = password && Boolean(qrId);
   $("#login-error").textContent = "";
-  $("#login-method-field").hidden = Boolean(loginId);
-  $("#login-account").readOnly = Boolean(loginId) || loginDialog.dataset.replace === "true";
+  $("#login-method-field").hidden = Boolean(loginId || qrId);
+  $("#login-account").readOnly = Boolean(loginId || qrId) || loginDialog.dataset.replace === "true";
+  $("#login-qr-field").hidden = !qr;
+  $("#login-value-field").hidden = qr;
+  $("#login-value").required = !qr;
+  $("#login-hint").hidden = !password;
+  if (password) setText($("#login-hint"), msg("twoStepHint"));
   setText($("#login-label"), label);
   Object.assign($("#login-value"), { value: "", type });
   setAttr($("#login-value"), "placeholder", placeholder);
   setText($("#submit-login"), submit);
-  $("#login-value").focus();
+  if (!qr) $("#login-value").focus();
 }
 
 function openLogin({ accounts, default_account: defaultName, in_memory: memory }, replaceAccount) {
@@ -714,6 +749,7 @@ function openLogin({ accounts, default_account: defaultName, in_memory: memory }
   $("#login-form").reset();
   loginDialog.returnValue = "";
   loginDialog.dataset.replace = replace;
+  resetQr();
   setText($("#login-storage"), memory
     ? msg("memoryStorage")
     : msg("fileStorage"));
@@ -742,10 +778,138 @@ loginDialog.oncancel = (event) => {
 loginDialog.onclose = () => {
   $("#login-form").reset();
   if (loginId) api(`/api/v1/accounts/login/${loginId}`, { method: "DELETE" }).catch((error) => toast(errorMessage(error), true));
+  if (qrId) api(`/api/v1/accounts/qr-login/${qrId}`, { method: "DELETE" }).catch((error) => toast(errorMessage(error), true));
   loginId = null;
+  resetQr();
+  $("#login-method").disabled = $("#login-account").disabled = $("#login-value").disabled = false;
+  $("#login-method-field").hidden = false;
+  $("#login-value-field").hidden = false;
 };
+
+function finishLogin(account) {
+  stopQrPoll();
+  qrId = null;
+  qrPasswordStep = false;
+  loginDialog.close(account);
+  toast(msg("signedIn", account));
+  if (!$("#task-dialog").open && (state.page === "accounts" || state.page === "overview")) refreshPage();
+}
+
+function scheduleQrPoll() {
+  stopQrPoll();
+  qrTimer = setTimeout(pollQr, 1500);
+}
+
+function applyQrView(view) {
+  const image = $("#login-qr-image");
+  if (view.state === "ok") {
+    finishLogin($("#login-account").value.trim());
+    return;
+  }
+  if (view.state === "password_needed") {
+    stopQrPoll();
+    showLoginStep("password");
+    return;
+  }
+  if (view.state === "error") {
+    stopQrPoll();
+    renderQr(image, "");
+    delete image.dataset.url;
+    setText($("#login-qr-status"), "");
+    setText($("#login-error"), serverMessage(view.message, "") || msg("qrLoginFailed"));
+    setText($("#submit-login"), msg("refreshQr"));
+    return;
+  }
+  if (image.dataset.url !== view.url) {
+    renderQr(image, view.svg);
+    image.dataset.url = view.url || "";
+  }
+  setText($("#login-qr-status"), view.expires_in > 0
+    ? msg("qrScanHint", view.expires_in)
+    : msg("qrRefreshing"));
+  scheduleQrPoll();
+}
+
+async function pollQr() {
+  qrTimer = null;
+  const id = qrId;
+  if (!id || !loginDialog.open) return;
+  try {
+    const view = await api(`/api/v1/accounts/qr-login/${id}`);
+    if (id !== qrId) return;
+    applyQrView(view);
+  } catch (error) {
+    if (id !== qrId) return;
+    if (error.code === "login_expired") {
+      resetQr();
+      showLoginStep("qr");
+      setText($("#login-error"), msg("qrExpired"));
+      return;
+    }
+    setText($("#login-qr-status"), errorMessage(error));
+    scheduleQrPoll();
+  }
+}
+
+async function startQrLogin() {
+  const account = $("#login-account").value.trim();
+  if (!account) return;
+  stopQrPoll();
+  const previous = qrId;
+  qrId = null;
+  if (previous) {
+    await api(`/api/v1/accounts/qr-login/${previous}`, { method: "DELETE" }).catch(() => {});
+  }
+  $("#submit-login").disabled = true;
+  $("#login-account").disabled = $("#login-method").disabled = true;
+  try {
+    const view = await api("/api/v1/accounts/qr-login", {
+      method: "POST",
+      body: { account, replace: loginDialog.dataset.replace === "true" },
+    });
+    qrId = view.qr_id;
+    showLoginStep("qr");
+    setText($("#submit-login"), msg("refreshQr"));
+    applyQrView(view);
+  } catch (error) {
+    setText($("#login-error"), errorMessage(error));
+  } finally {
+    $("#submit-login").disabled = false;
+    $("#login-account").disabled = $("#login-method").disabled = false;
+  }
+}
+
+async function submitQrPassword() {
+  const account = $("#login-account").value.trim();
+  $("#submit-login").disabled = true;
+  $("#login-value").disabled = true;
+  $("#login-error").textContent = "";
+  try {
+    await api(`/api/v1/accounts/qr-login/${qrId}`, {
+      method: "POST",
+      body: { password: $("#login-value").value },
+    });
+    finishLogin(account);
+  } catch (error) {
+    $("#login-value").value = "";
+    if (error.code === "login_expired" || error.code === "login_state") {
+      resetQr();
+      showLoginStep("qr");
+      setText($("#login-error"), error.code === "login_expired" ? msg("qrExpired") : errorMessage(error));
+    } else {
+      setText($("#login-error"), errorMessage(error));
+    }
+  } finally {
+    $("#submit-login").disabled = false;
+    $("#login-value").disabled = false;
+    if (loginDialog.open && !$("#login-value-field").hidden) $("#login-value").focus();
+  }
+}
+
 $("#login-form").onsubmit = async (event) => {
   event.preventDefault();
+  if (qrPasswordStep) return submitQrPassword();
+  if (qrId || $("#login-method").value === "qr") return startQrLogin();
   const account = $("#login-account").value.trim();
   const value = $("#login-value").value;
   const body = loginId ? { value } : {

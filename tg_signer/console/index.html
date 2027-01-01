@@ -615,12 +615,18 @@
             <label for="login-method" data-i18n="loginMethod"></label>
             <select id="login-method">
               <option value="phone" data-i18n="phoneCode"></option>
+              <option value="qr" data-i18n="qrCode"></option>
               <option value="session_string" data-i18n="importSession"></option>
             </select>
           </div>
-          <div class="field">
+          <div class="field" id="login-qr-field" hidden>
+            <div class="login-qr" id="login-qr-image" aria-label="Telegram login QR code"></div>
+            <p class="hint" id="login-qr-status" aria-live="polite"></p>
+          </div>
+          <div class="field" id="login-value-field">
             <label for="login-value" id="login-label"></label>
             <input id="login-value" required autocomplete="off">
+            <p class="hint" id="login-hint" hidden></p>
             <small><span data-i18n="loginSafety"></span> <span id="login-storage"></span></small>
           </div>
           <p class="form-error" id="login-error" role="alert"></p>

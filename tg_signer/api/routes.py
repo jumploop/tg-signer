@@ -60,6 +60,8 @@ from .schemas import (
     LoginVerification,
     LogResponse,
     PhoneLoginRequest,
+    QrLoginRequest,
+    QrPasswordRequest,
     RulePreviewRequest,
     RunOnceRequest,
     ScheduleMessagesRequest,
@@ -280,6 +282,46 @@ async def cancel_login(request: Request, login_id: str):
     await request.app.state.logins.cancel(login_id)
 
 
+@api_router.post("/accounts/qr-login")
+async def qr_login(request: Request, payload: QrLoginRequest):
+    _require_mutable_account(request)
+    settings = _settings(request)
+    if not payload.replace and payload.account in _account_names(request):
+        raise ApiError(409, "account_exists", "该账户已存在，请选择重新登录")
+    worker = UserSigner(
+        account=payload.account,
+        workdir=settings.workdir,
+        session_dir=settings.session_dir,
+        proxy=settings.proxy,
+        in_memory=settings.in_memory,
+        interactive=False,
+        fresh_session=True,
+    )
+    return await _account_operation(
+        request, request.app.state.logins.start_qr(worker, payload.replace)
+    )
+
+
+@api_router.get("/accounts/qr-login/{qr_id}")
+async def qr_login_status(request: Request, qr_id: str):
+    return request.app.state.logins.qr_status(qr_id)
+
+
+@api_router.post("/accounts/qr-login/{qr_id}")
+async def qr_login_password(request: Request, qr_id: str, payload: QrPasswordRequest):
+    return await _account_operation(
+        request,
+        request.app.state.logins.qr_password(
+            qr_id, payload.password.get_secret_value()
+        ),
+    )
+
+
+@api_router.delete("/accounts/qr-login/{qr_id}", status_code=204)
+async def cancel_qr_login(request: Request, qr_id: str):
+    await request.app.state.logins.cancel_qr(qr_id)
+
+
 @api_router.post("/accounts/check")
 async def check_account(request: Request, payload: AccountRequest):
     worker = _signer(request, _existing_account(request, payload.account))
@@ -365,6 +407,7 @@ async def put_config(
     request: Request,
     payload: dict[str, Any] | str = Body(),
     restart: bool = False,
+    create: bool = False,
 ):
     manager = _manager(request)
     try:
@@ -372,7 +415,9 @@ async def put_config(
         if restart:
             validate_config(kind, payload)
         async with manager.config_update(kind, name, restart=restart):
-            entry = save_config(kind, name, payload, _settings(request).workdir)
+            entry = save_config(
+                kind, name, payload, _settings(request).workdir, create=create
+            )
     except TaskConflictError as exc:
         raise ApiError(409, "config_in_use", str(exc)) from exc
     except TaskStopTimeoutError as exc:

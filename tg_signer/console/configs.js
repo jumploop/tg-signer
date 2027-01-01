@@ -5,11 +5,24 @@ import { renderRules } from "./rule-form.js";
 import { renderReview } from "./config-review.js";
 import { pickMember, simulate, showTriggers } from "./rule-dialogs.js";
 
-const templates = {
-  signer: { _version: 3, chats: [], sign_at: "0 6 * * *", random_seconds: 0, sign_interval: 1 },
-  monitor: { match_cfgs: [] },
-  automation: { rules: [] },
-};
+const templateKinds = ["signer", "monitor", "automation"];
+
+function randomDelay() {
+  return 100 + Math.floor(Math.random() * 801);
+}
+
+function template(kind) {
+  if (kind === "signer") {
+    return {
+      _version: 3,
+      chats: [],
+      sign_at: "0 6 * * *",
+      random_seconds: randomDelay(),
+      sign_interval: 1,
+    };
+  }
+  return kind === "monitor" ? { match_cfgs: [] } : { rules: [] };
+}
 
 const nameExamples = { signer: msg("dailyName"), monitor: msg("groupHelp"), automation: msg("weekdayName") };
 
@@ -36,7 +49,7 @@ function fieldProblem(control) {
 }
 
 export function pathFor(kind, name) {
-  if (!Object.hasOwn(templates, kind) || !name || name === "." || name === ".." || /[\\/]/.test(name)) {
+  if (!templateKinds.includes(kind) || !name || name === "." || name === ".." || /[\\/]/.test(name)) {
     throw uiError(msg("configInvalid"));
   }
   return "/api/v1/configs/" + kind + "/" + encodeURIComponent(name);
@@ -186,18 +199,60 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     return withAccount((accounts) => pickMember(api, accounts, discovery?.account, chat, callback));
   }
 
+  function uniqueName(base, extra = []) {
+    const text = String(base ?? "")
+      .replace(/[\\/]+/g, " ")
+      .replace(/[\u0000-\u001f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const cleaned = Array.from(text).slice(0, 60).join("").trim();
+    if (!cleaned || cleaned === "." || cleaned === "..") return "";
+    const taken = new Set(entries.map((item) => item.name));
+    for (const name of extra) taken.add(name);
+    let name = cleaned;
+    let i = 2;
+    while (taken.has(name)) name = cleaned + " " + i++;
+    return name;
+  }
+
   function suggestName(base) {
     if (nameField.value.trim()) return;
-    let name = base;
-    let i = 2;
-    while (entries.some((item) => item.name === name)) name = base + " " + i++;
+    const name = uniqueName(base);
+    if (name) nameField.value = name;
+  }
+
+  function randomHex(bytes) {
+    const buffer = new Uint8Array(bytes);
+    crypto.getRandomValues(buffer);
+    return Array.from(buffer, (value) => value.toString(16).padStart(2, "0")).join("");
+  }
+
+  function chatSlug(chat) {
+    const seed = String(chat?.name || chat?.title || chat?.username || chat?.chat_id || chat?.id || "");
+    const slug = Array.from(
+      seed.replace(/[^\w\u4e00-\u9fff]+/g, "_").replace(/^_+|_+$/g, ""),
+    ).slice(0, 24).join("");
+    return slug || "chat";
+  }
+
+  function suggestChatName(chat) {
+    if (nameField.value.trim()) return;
+    const prefix = kind === "automation" ? "auto" : kind === "monitor" ? "monitor" : "sign";
+    const slug = chatSlug(chat);
+    let name = prefix + "_" + slug + "_" + randomHex(8);
+    while (entries.some((item) => item.name === name)) {
+      name = prefix + "_" + slug + "_" + randomHex(8);
+    }
     nameField.value = name;
   }
 
   function display(next) {
     if (next === "form") {
       const config = parseJson(editor.value);
-      const controls = { changed: writeDraft, chooseChat, chooseMembers, suggestName, previewCron, timezone: settings.timezone };
+      const controls = {
+        changed: writeDraft, chooseChat, chooseMembers, suggestName, suggestChatName,
+        previewCron, timezone: settings.timezone,
+      };
       if (kind !== "signer") {
         renderRules(form, kind, config, controls);
       } else if (!Array.isArray(config.chats) || config.chats.some((chat) => !Array.isArray(chat?.actions))) {
@@ -238,7 +293,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     nameField.value = selected || "";
     setAttr(nameField, "placeholder", msg("exampleName", nameExamples[kind]));
     nameField.readOnly = Boolean(selected);
-    originalText = jsonText(entry?.payload || templates[kind]);
+    originalText = jsonText(entry?.payload || template(kind));
     originalYaml = entry?.yaml_source ?? null;
     yamlDraft = originalYaml !== null ? { text: originalText, source: originalYaml } : null;
     editor.value = originalYaml ?? originalText;
@@ -340,9 +395,16 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
 
   async function save() {
     const id = request;
-    const { name, body, path } = validatedDraft();
-    if (!selected && entries.some((entry) => entry.name === name)
-        && !confirm(msg("overwriteConfig", name))) return;
+    let { name, body, path } = validatedDraft();
+    const creating = !selected;
+    const baseName = name;
+    if (creating && entries.some((entry) => entry.name === name)) {
+      name = uniqueName(name);
+      if (!name) failAt(nameField, msg("badName"));
+      nameField.value = name;
+      path = pathFor(kind, name);
+      updateDraft();
+    }
     const tasks = await api("/api/v1/tasks");
     if (id !== request) return;
     const active = tasks.filter((task) => task.kind === kind && task.task_name === name
@@ -355,7 +417,23 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
       if (!confirm(msg("restartOnSave", active.length, warning))) return;
     }
     const content = selected && yamlDraft?.text === editor.value ? yamlDraft.source : body;
-    const entry = await api(path + (active.length ? "?restart=true" : ""), { method: "PUT", body: content });
+    const query = new URLSearchParams();
+    if (creating) query.set("create", "true");
+    if (active.length) query.set("restart", "true");
+    const params = query.toString();
+    const suffix = params ? "?" + params : "";
+    let entry;
+    try {
+      entry = await api(path + suffix, { method: "PUT", body: content });
+    } catch (error) {
+      if (!creating || id !== request || error.code !== "name_taken") throw error;
+      name = uniqueName(baseName, [name]);
+      if (!name) throw error;
+      nameField.value = name;
+      path = pathFor(kind, name);
+      updateDraft();
+      entry = await api(path + suffix, { method: "PUT", body: content });
+    }
     if (id !== request) return;
     const list = await loadConfigNames(kind);
     if (id !== request) return;
@@ -379,6 +457,7 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     if (!selected || !confirmDiscard()) return;
     const name = prompt(msg("renamePrompt"), selected)?.trim();
     if (!name || name === selected) return;
+    if (entries.some((entry) => entry.name === name)) throw uiError(msg("nameTaken"));
     const id = request;
     await api(pathFor(kind, selected) + "/rename", { method: "POST", body: { name } });
     if (id !== request) return;
@@ -398,8 +477,13 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
   }
 
   function copy() {
-    const name = prompt(msg("copyName"), nameField.value + "-copy")?.trim();
+    const base = nameField.value + "-copy";
+    const name = prompt(msg("copyName"), uniqueName(base) || base)?.trim();
     if (!name) return;
+    if (entries.some((entry) => entry.name === name)) {
+      toast(msg("nameTaken"), true);
+      return;
+    }
     selected = null;
     nameField.readOnly = false;
     nameField.value = name;
@@ -468,7 +552,8 @@ export function createConfigs({ api, toast, pickChat, openLogin, openTaskDialog,
     const result = await api(pathFor(kind, "draft") + "/validate", { method: "POST", body });
     if (id !== request) return;
     newConfig();
-    nameField.value = file.name.replace(/\.[^.]+$/, "");
+    const base = file.name.replace(/\.[^.]+$/, "");
+    nameField.value = uniqueName(base) || base;
     editor.value = isYaml ? text : jsonText(result.payload);
     display(isYaml ? "yaml" : mode);
     setText(status, msg("imported"));
