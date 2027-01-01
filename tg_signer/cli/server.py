@@ -1,6 +1,5 @@
 import asyncio
 import json
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -238,21 +237,3 @@ def run_once(
                 "任务已停止" if final_task["status"] == "stopped" else "任务执行失败"
             )
             raise click.ClickException(message)
-
-
-def deprecated_webgui(
-    obj: dict[str, Any],
-    *,
-    host: str,
-    port: int,
-    auth_code: str | None,
-    storage_secret: str | None,
-) -> None:
-    del storage_secret
-    warnings.warn(
-        "webgui 已弃用，请改用 tg-signer serve",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    click.echo("警告: webgui 已弃用，正在启动 API Server；请改用 tg-signer serve。")
-    run_api_server(obj, host=host, port=port, api_token=auth_code)

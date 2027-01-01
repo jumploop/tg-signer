@@ -99,23 +99,11 @@ def test_server_run_once_waits_for_terminal_state(
     assert message in result.output
 
 
-def test_deprecated_webgui_delegates_to_server(monkeypatch, invoke_cli):
-    captured = {}
+def test_webgui_command_is_removed(invoke_cli):
+    result = invoke_cli("webgui")
 
-    def fake_run(obj, **kwargs):
-        captured.update(obj=obj, **kwargs)
-
-    monkeypatch.setattr(server_cli, "run_api_server", fake_run)
-    with pytest.warns(DeprecationWarning, match="webgui.*tg-signer serve"):
-        result = invoke_cli(
-            "webgui", "--host", "0.0.0.0", "--port", "9001", "--auth-code", "x"
-        )
-
-    assert result.exit_code == 0, result.output
-    assert "webgui 已弃用" in result.output
-    assert captured["host"] == "0.0.0.0"
-    assert captured["port"] == 9001
-    assert captured["api_token"] == "x"
+    assert result.exit_code != 0
+    assert "No such command" in result.output
 
 
 def test_local_config_write_rejected_while_server_runs(tmp_path, invoke_cli):

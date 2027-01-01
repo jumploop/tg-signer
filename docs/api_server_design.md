@@ -102,7 +102,7 @@ tg-signer serve --host 127.0.0.1 --port 8080
 创建；`TaskManager` 在 lifespan 中初始化和关闭，Telegram worker 只能在 Uvicorn
 已经运行的事件循环中实例化。
 
-兼容期内可保留 `tg-signer webgui`，使其转调 `serve` 并输出弃用提示；后续主版本再删除。
+本分支已彻底移除 `tg-signer webgui` 命令，仅保留 `tg-signer serve`。
 
 ### 3.3 Web Console 模式
 

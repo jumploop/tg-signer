@@ -98,7 +98,7 @@ uv sync --group dev --group browser --extra api --extra yaml
 
 ## 本分支（jumploop fork）保留的本地能力
 
-- 图形界面统一使用上游的 `tg-signer serve`（`tg_signer/api/` + `tg_signer/console/`）；旧的 Vue WebUI（`tg_signer/webui/`）已移除，`tg-signer webgui` 仅作为兼容别名转调 `serve` 并输出弃用提示。
+- 图形界面统一使用上游的 `tg-signer serve`（`tg_signer/api/` + `tg_signer/console/`）；旧的 Vue WebUI（`tg_signer/webui/`）与 `tg-signer webgui` 命令均已彻底移除。
 - `docker/GHCR.Dockerfile` 的 `cli` 与 `webui` 两个 target 都构建 `tg-signer serve` 镜像，发布标签分别为 `latest` 与 `latest-webui`；服务器部署使用 `-webui` 标签。
 - `BaseUserWorker._call_telegram_api(peer=..., call_with_peer=...)` 在遇到 `PeerIdInvalid` 时会重建 peer 缓存，数字 ID 失败时回退 `@username` 重试一次；新增 Telegram 调用请复用该入口。
 - `SignConfigV3` 校验 `sign_at`，`AutomationConfig` 拒绝重复的 rule/trigger id；`RuleStateStore` 读取有重试并保留原文件，写入使用带重试的原子写。
