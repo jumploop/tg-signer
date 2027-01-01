@@ -16,6 +16,7 @@ from tg_signer.config import (
     AutomationConfig,
     FilterConfig,
     HandlerConfig,
+    HolidayTriggerConfig,
     MessageTriggerConfig,
     RuleConfig,
     TimerTriggerConfig,
@@ -23,6 +24,12 @@ from tg_signer.config import (
     match_sender,
 )
 from tg_signer.core import BaseUserWorker, get_now
+from tg_signer.holidays import (
+    holiday_date,
+    next_holiday,
+    parse_holiday_time,
+    resolve_holidays,
+)
 
 from .config_io import automation_path, read_automation
 from .handlers import (
@@ -172,6 +179,13 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                             trigger.params,
                             timer_chat_ids(rule, trigger.params.chat_id),
                         )
+                    elif trigger.type == "holiday":
+                        self.state.sync_holiday_schedule(
+                            rule.id,
+                            self.trigger_id(rule, trigger, index),
+                            trigger.params,
+                            timer_chat_ids(rule, trigger.params.chat_id, "holiday"),
+                        )
             self.state.save()
             register_builtin_handlers()
             load_plugins(self.handlers_dir, logger)
@@ -243,51 +257,76 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 if not rule.enabled:
                     continue
                 for index, trigger in enumerate(rule.triggers):
-                    if trigger.type != "timer":
+                    if trigger.type not in {"timer", "holiday"}:
                         continue
-                    timer_trigger = trigger
                     trigger_id = self.trigger_id(rule, trigger, index)
                     next_run = self.state.get_trigger_next_run(rule.id, trigger_id)
                     if next_run is None:
-                        # 首次见到该 trigger，计算并写入 next_run_at。
-                        next_run = self._compute_next_run(timer_trigger, now)
+                        next_run = self._compute_next_run_for_trigger(trigger, now)
                         if next_run:
                             self.state.set_trigger_next_run(
                                 rule.id, trigger_id, next_run
                             )
                             self.state.save()
                             self.log(
-                                f"初始化 timer 下次执行: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat()}",
+                                f"初始化 {trigger.type} 下次执行: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat()}",
                                 level="DEBUG",
                             )
                         else:
                             self.log(
-                                f"timer 未配置 cron/interval: rule={rule.id}, trigger={trigger_id}",
+                                f"{trigger.type} 未配置有效时间: rule={rule.id}, trigger={trigger_id}",
                                 level="DEBUG",
                             )
                         continue
                     if now >= next_run:
+                        if trigger.type == "holiday" and now.date() > next_run.date():
+                            self.log(
+                                f"跳过已过期的节假日触发: rule={rule.id}, trigger={trigger_id}, due={next_run.isoformat()}",
+                                level="WARNING",
+                            )
+                            next_run = self._compute_next_run_for_trigger(trigger, now)
+                            self.state.set_trigger_next_run(
+                                rule.id, trigger_id, next_run
+                            )
+                            self.state.save()
+                            continue
+                        event_data: dict[str, str] = {}
+                        if trigger.type == "holiday":
+                            found = self._holiday_for_scheduled(trigger, next_run)
+                            if found is not None:
+                                holiday, base = found
+                                event_data = {
+                                    "holiday": holiday.name,
+                                    "holiday_id": holiday.id,
+                                    "holiday_date": base.date().isoformat(),
+                                }
+                            else:
+                                event_data = {
+                                    "holiday": "",
+                                    "holiday_id": "",
+                                    "holiday_date": next_run.date().isoformat(),
+                                }
                         self.log(
-                            f"触发 timer: rule={rule.id}, trigger={trigger_id}, due={next_run.isoformat()}",
+                            f"触发 {trigger.type}: rule={rule.id}, trigger={trigger_id}, due={next_run.isoformat()}",
                             level="DEBUG",
                         )
                         event = Event(
-                            type="timer",
-                            chat_id=timer_trigger.params.chat_id,
+                            type=trigger.type,
+                            chat_id=trigger.params.chat_id,
                             message=None,
                             now=now,
                             trigger_id=trigger_id,
                             rule_id=rule.id,
+                            data=event_data,
                         )
                         await self._run_rule(rule, event)
                         next_run = self.state.get_trigger_next_run(rule.id, trigger_id)
                         if not next_run or next_run <= now:
-                            # 未被 schedule_next 覆盖时，按 trigger 默认策略推导下一次。
-                            next_run = self._compute_next_run(timer_trigger, now)
+                            next_run = self._compute_next_run_for_trigger(trigger, now)
                         self.state.set_trigger_next_run(rule.id, trigger_id, next_run)
                         self.state.save()
                         self.log(
-                            f"timer 执行完成: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat() if next_run else 'None'}",
+                            f"{trigger.type} 执行完成: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat() if next_run else 'None'}",
                             level="DEBUG",
                         )
             if self.on_schedule:
@@ -298,7 +337,7 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                     for rule in cfg.rules
                     if rule.enabled
                     for i, trigger in enumerate(rule.triggers)
-                    if trigger.type == "timer"
+                    if trigger.type in {"timer", "holiday"}
                 )
                 self.on_schedule(min((t for t in pending if t), default=None))
             await asyncio.sleep(self._tick_seconds)
@@ -401,6 +440,51 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             level="DEBUG",
         )
         return next_dt
+
+    def _compute_next_run_for_trigger(
+        self, trigger: Union[TimerTriggerConfig, HolidayTriggerConfig], now: datetime
+    ) -> Optional[datetime]:
+        if trigger.type == "holiday":
+            return self._compute_holiday_next_run(trigger, now)
+        return self._compute_next_run(trigger, now)
+
+    def _compute_holiday_next_run(
+        self, trigger: HolidayTriggerConfig, now: datetime
+    ) -> Optional[datetime]:
+        at = parse_holiday_time(trigger.params.time)
+        found = next_holiday(resolve_holidays(trigger.params.holidays), now, at)
+        if found is None:
+            self.log(
+                f"无法计算节假日触发时间: rule trigger={trigger.id}",
+                level="WARNING",
+            )
+            return None
+        next_dt, holiday = found
+        if trigger.params.random_seconds:
+            next_dt += timedelta(
+                seconds=random.randint(0, trigger.params.random_seconds)
+            )
+        self.log(
+            f"计算下次节假日: holiday={holiday.name}, next={next_dt.isoformat()}",
+            level="DEBUG",
+        )
+        return next_dt
+
+    def _holiday_for_scheduled(
+        self, trigger: HolidayTriggerConfig, scheduled: datetime
+    ):
+        at = parse_holiday_time(trigger.params.time)
+        max_delay = timedelta(seconds=trigger.params.random_seconds)
+        for holiday in resolve_holidays(trigger.params.holidays):
+            for year in range(scheduled.year - 1, scheduled.year + 2):
+                try:
+                    day = holiday_date(holiday, year)
+                except ValueError:
+                    continue
+                base = datetime.combine(day, at, tzinfo=scheduled.tzinfo)
+                if base <= scheduled <= base + max_delay:
+                    return holiday, base
+        return None
 
     @classmethod
     def _match_message_trigger(

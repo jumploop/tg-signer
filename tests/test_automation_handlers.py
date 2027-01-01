@@ -16,7 +16,12 @@ from tg_signer.automation.handlers import (
     timer_chat_ids,
 )
 from tg_signer.automation.models import AutomationContext, Event, RuleStateStore
-from tg_signer.config import HandlerConfig, RuleConfig, TimerTriggerConfig
+from tg_signer.config import (
+    HandlerConfig,
+    HolidayTriggerConfig,
+    RuleConfig,
+    TimerTriggerConfig,
+)
 
 NOW = datetime(2024, 1, 1, tzinfo=timezone.utc)
 
@@ -64,6 +69,22 @@ def test_timer_chat_ids_use_only_sending_actions():
         ],
     )
     assert timer_chat_ids(rule, -100) == [10, -100, 20, 30]
+
+
+def test_holiday_chat_ids_use_holiday_scoped_actions():
+    rule = RuleConfig(
+        id="r",
+        triggers=[HolidayTriggerConfig(type="holiday")],
+        handlers=[
+            HandlerConfig(
+                handler="send_text", trigger_type="holiday", params={"chat_id": 70}
+            ),
+            HandlerConfig(
+                handler="send_text", trigger_type="timer", params={"chat_id": 80}
+            ),
+        ],
+    )
+    assert timer_chat_ids(rule, -100, "holiday") == [70]
 
 
 @pytest.mark.asyncio

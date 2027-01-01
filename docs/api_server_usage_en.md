@@ -80,7 +80,7 @@ Ambiguous names, dynamic folders, login failures and network errors still raise 
 
 ## Start, pause and resume tasks
 
-Save the configuration, select the account and review the actions. Select Run on multiple accounts to start one task per account.
+Save the configuration, then review the actions, configs and accounts. Configs and accounts are checkbox lists that support single select, multiple select and select all; one account is ticked by default. Each ticked config starts one task on each ticked account.
 
 - **Run once** performs a check-in immediately, even if you already checked in today. One-shot tasks never restart automatically.
 - **Start task** keeps the task running. With no successful run on record, a check-in runs immediately. On restart, the server checks the last success against the schedule. For a daily 06:00 task that succeeded yesterday, restarting at 01:00 waits until 06:00. Restarting at 08:00 catches up once if today's check-in is still due.
@@ -114,7 +114,7 @@ Standalone commands such as `tg-signer run my_sign` run locally. Avoid using the
 
 - **Check-in results** count a chat as successful when all its actions finish. Check the bot's reply for confirmation. A partial success writes a daily record. If all chats fail or the list is empty, existing records stay unchanged. Local `run-once` and `server run-once` in wait mode then exit with a nonzero status.
 - **Retry failed chats** repeats the full action sequence for each failed chat, including any messages already sent. A waiting task keeps its next scheduled time. Retrying a finished task creates a separate one-shot run.
-- **Run logs** open from Tasks or Recent tasks on the overview. Active logs refresh every four seconds by default. The server retains the last 500 entries for each of the latest 200 finished runs. Press Ctrl+C once and wait for shutdown to preserve the logs.
+- **Run logs** open from Tasks or Recent tasks on the overview. Both show only the latest run per account and configuration, preferring a run that has not finished. Active logs refresh every four seconds by default. The server retains the last 500 entries for each of the latest 200 finished runs. Press Ctrl+C once and wait for shutdown to preserve the logs.
 - **Global logs** appear under Runtime → Logs. `signer.log` shows check-in progress and the next run. `tasks.log` tracks task status changes. Each keeps the latest 2,000 entries until the server restarts.
 - **The calendar** under Runtime → Check-ins supports filters and CSV export. Partial successes count toward streaks. Success rates include retries and exclude legacy records without attempt counts.
 

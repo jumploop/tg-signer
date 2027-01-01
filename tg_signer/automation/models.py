@@ -1,14 +1,19 @@
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional
 
 from pyrogram.types import Message
 
-from tg_signer.config import ChatId, TimerTriggerParams, normalize_chat_username
+from tg_signer.config import (
+    ChatId,
+    HolidayTriggerParams,
+    TimerTriggerParams,
+    normalize_chat_username,
+)
 from tg_signer.utils import write_json_atomic
 
 if TYPE_CHECKING:
@@ -30,6 +35,7 @@ class Event:
     now: datetime
     trigger_id: str
     rule_id: str
+    data: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -217,13 +223,35 @@ class RuleStateStore:
         chat_ids: list[ChatId] | None = None,
     ) -> None:
         """只在定时参数或发送目标变化时清除旧排期。"""
-        state = self.get_trigger_state(rule_id, trigger_id)
         timing = [params.cron, params.interval_seconds, params.random_seconds]
         targets = _chat_keys(chat_ids or [params.chat_id])
+        self._sync_schedule(rule_id, trigger_id, timing, targets)
+
+    def sync_holiday_schedule(
+        self,
+        rule_id: str,
+        trigger_id: str,
+        params: HolidayTriggerParams,
+        chat_ids: list[ChatId] | None = None,
+    ) -> None:
+        timing = [params.time, sorted(params.holidays), params.random_seconds]
+        targets = _chat_keys(chat_ids or [params.chat_id])
+        self._sync_schedule(rule_id, trigger_id, timing, targets)
+
+    def _sync_schedule(
+        self,
+        rule_id: str,
+        trigger_id: str,
+        timing: list[Any],
+        targets: set[ChatId | None],
+    ) -> None:
+        state = self.get_trigger_state(rule_id, trigger_id)
         previous = state.get("schedule")
-        # 旧版只保存前三项。首次补记目标时，时间参数未变就沿用原排期。
         if previous is not None and previous != timing:
-            if previous[:3] == timing and _chat_keys(previous[3:]) == targets:
+            if (
+                previous[: len(timing)] == timing
+                and _chat_keys(previous[len(timing) :]) == targets
+            ):
                 return
             state.pop("next_run_at", None)
         state["schedule"] = [*timing, *sorted(targets, key=str)]

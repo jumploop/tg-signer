@@ -324,8 +324,8 @@ def test_start_dialog_guides_to_config_and_login(console, telegram_server):
     page.fill("#login-value", telegram_server.session_string)
     page.click("#submit-login")
     expect(page.locator("#submit-task")).to_be_enabled()
-    expect(page.locator("#task-account")).to_have_value("alice")
-    expect(page.locator("#task-name")).to_have_value("每日签到")
+    expect(page.locator('#task-accounts input[value="alice"]')).to_be_checked()
+    expect(page.locator('#task-names input[value="每日签到"]')).to_be_checked()
     expect(page.locator("#task-effect")).to_contain_text("没有成功记录")
     expect(page.locator("#task-dialog-count")).to_be_hidden()
     page.select_option("#task-mode", "one_shot")
@@ -339,11 +339,12 @@ def test_start_dialog_guides_to_config_and_login(console, telegram_server):
     save_config(page)
     page.click('.nav-item[href="#/overview"]')
     page.click("#quick-start")
-    expect(page.locator("#task-name")).to_have_value("")
+    expect(page.locator("#task-names input:checked")).to_have_count(0)
     expect(page.locator("#submit-task")).to_be_disabled()
-    page.select_option("#task-name", "每日签到 2")
+    page.check('#task-names input[value="每日签到 2"]')
     expect(page.locator("#task-review")).to_contain_text("@second")
-    page.select_option("#task-name", "每日签到")
+    page.uncheck('#task-names input[value="每日签到 2"]')
+    page.check('#task-names input[value="每日签到"]')
     expect(page.locator("#task-review")).to_contain_text("@example")
     page.select_option("#task-kind", "monitor")
     expect(page.locator("#task-review")).to_be_hidden()
@@ -422,7 +423,6 @@ def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     save_config(page)
     page.click("#start-config")
     expect(page.locator("#task-kind")).to_have_value("monitor")
-    page.check("#task-multi")
     page.click("#task-all-accounts")
     page.on("dialog", lambda d: d.accept())
     page.click("#submit-task")
@@ -445,6 +445,133 @@ def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     save_config(page)
     assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
     assert not telegram_server.calls(raw.functions.messages.SendMessage)
+
+
+def test_task_account_single_multi_and_select_all(console):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.fill("#config-name", "daily")
+    page.click("#add-chat")
+    page.select_option("#chat-list", index=0)
+    page.click("#choose-chat")
+    save_config(page)
+    page.click("#run-config")
+    open_extra(page, "查找对话的范围")
+    alice = page.locator('#task-accounts input[value="alice"]')
+    bob = page.locator('#task-accounts input[value="bob"]')
+    expect(alice).to_be_checked()
+    expect(bob).not_to_be_checked()
+    expect(page.locator("#task-single-folder")).to_be_visible()
+    expect(page.locator("#task-multi-folder")).to_be_hidden()
+    bob.check()
+    expect(page.locator("#task-single-folder")).to_be_hidden()
+    expect(page.locator("#task-multi-folder")).to_be_visible()
+    expect(page.locator("#task-all-accounts")).to_have_text("取消全选")
+    page.click("#task-all-accounts")
+    expect(page.locator("#task-all-accounts")).to_have_text("全选")
+    expect(alice).not_to_be_checked()
+    expect(bob).not_to_be_checked()
+    expect(page.locator("#submit-task")).to_be_disabled()
+    page.click("#task-all-accounts")
+    expect(page.locator("#task-all-accounts")).to_have_text("取消全选")
+    expect(alice).to_be_checked()
+    expect(bob).to_be_checked()
+    page.click("#task-all-accounts")
+    expect(alice).not_to_be_checked()
+    expect(bob).not_to_be_checked()
+    alice.check()
+    expect(page.locator("#submit-task")).to_be_enabled()
+    expect(page.locator("#task-single-folder")).to_be_visible()
+    expect(page.locator("#task-multi-folder")).to_be_hidden()
+
+
+def test_task_config_single_multi_and_select_all(console):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    for name, chat in (("daily", "@example"), ("daily2", "@second")):
+        page.click("#new-config")
+        page.get_by_role("button", name="使用示例「每日签到」").click()
+        page.fill("#config-name", name)
+        page.locator(".chat-id").fill(chat)
+        save_config(page)
+    page.click('.nav-item[href="#/overview"]')
+    page.click("#quick-start")
+    daily = page.locator('#task-names input[value="daily"]')
+    daily2 = page.locator('#task-names input[value="daily2"]')
+    expect(daily).not_to_be_checked()
+    expect(daily2).not_to_be_checked()
+    expect(page.locator("#submit-task")).to_be_disabled()
+    daily.check()
+    expect(page.locator("#submit-task")).to_be_enabled()
+    expect(page.locator("#task-review")).to_contain_text("@example")
+    daily2.check()
+    expect(page.locator("#task-review")).to_contain_text("@second")
+    expect(page.locator("#task-all-configs")).to_have_text("取消全选")
+    page.click("#task-all-configs")
+    expect(page.locator("#task-all-configs")).to_have_text("全选")
+    expect(daily).not_to_be_checked()
+    expect(daily2).not_to_be_checked()
+    expect(page.locator("#submit-task")).to_be_disabled()
+    page.click("#task-all-configs")
+    expect(daily).to_be_checked()
+    expect(daily2).to_be_checked()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.click("#submit-task")
+    expect(page.locator("#task-dialog")).to_be_hidden()
+    page.click('.nav-item[href="#/tasks"]')
+    expect(page.locator("#task-table-body .task-identity")).to_have_count(2)
+    expect(page.locator("#task-table-body")).to_contain_text("daily2")
+
+
+def test_overview_and_tasks_show_latest_task_once(console):
+    page = console
+    page.click('.nav-item[href="#/configs"]')
+    page.fill("#config-name", "daily")
+    page.click("#add-chat")
+    page.select_option("#chat-list", index=0)
+    page.click("#choose-chat")
+    save_config(page)
+    page.click("#run-config")
+    page.click("#submit-task")
+    expect(page.locator("#task-dialog")).to_be_hidden()
+    list_tasks = (
+        "token => fetch('/api/v1/tasks', { headers: { Authorization: 'Bearer ' + token } })"
+        ".then(response => response.json())"
+    )
+    for _ in range(100):
+        tasks = page.evaluate(list_tasks, TOKEN)
+        if len(tasks) == 1 and tasks[0]["status"] == "completed":
+            break
+        page.wait_for_timeout(100)
+    else:
+        pytest.fail("one-shot task did not finish")
+    for _ in range(50):
+        created = page.evaluate(
+            """async (token) => {
+                const response = await fetch('/api/v1/actions/run-once', {
+                    method: 'POST',
+                    headers: {
+                        Authorization: 'Bearer ' + token,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ task_name: 'daily', account: 'alice' }),
+                });
+                return response.ok;
+            }""",
+            TOKEN,
+        )
+        if created:
+            break
+        page.wait_for_timeout(100)
+    else:
+        pytest.fail("second run was not accepted")
+    tasks = page.evaluate(list_tasks, TOKEN)
+    assert len(tasks) == 2
+    page.click('.nav-item[href="#/tasks"]')
+    expect(page.locator("#task-table-body .task-identity")).to_have_count(1)
+    expect(page.locator("#task-table-body")).to_contain_text("daily")
+    page.click('.nav-item[href="#/overview"]')
+    expect(page.locator("#recent-tasks .task-row")).to_have_count(1)
 
 
 def test_rule_examples_preview_and_scope(console, telegram_server):
@@ -568,6 +695,32 @@ def test_timer_example_and_custom_interval(console):
     assert data["handlers"][0]["params"]["chat_id"] == -1000000000005
 
 
+def test_holiday_example_and_options(console):
+    page = console
+    page.click('.setup-options a[href="#/configs/automation"]')
+    page.get_by_role("button", name="节假日祝福").click()
+    expect(page.locator("#config-review")).to_contain_text("节假日")
+    expect(page.locator("#config-review")).to_contain_text("09:00")
+    expect(page.get_by_label("春节", exact=True)).to_be_checked()
+    page.get_by_label("春节", exact=True).uncheck()
+    page.get_by_label("中秋节", exact=True).check()
+    page.get_by_label("发送时间", exact=True).fill("10:30")
+    page.click("#validate-config")
+    page.get_by_label("目标对话", exact=True).fill("-1000000000005")
+    save_config(page)
+    expect(page.locator("#config-review")).to_contain_text("中秋节")
+    expect(page.get_by_role("button", name="从示例添加")).to_be_visible()
+    page.get_by_role("button", name="从示例添加").click()
+    expect(page.get_by_role("button", name="使用示例「节假日祝福」")).to_be_visible()
+    page.click("#json-mode")
+    rule = json.loads(page.locator("#config-editor").input_value())["rules"][0]
+    params = rule["triggers"][0]["params"]
+    assert rule["triggers"][0]["type"] == "holiday"
+    assert "mid_autumn_festival" in params["holidays"]
+    assert "spring_festival" not in params["holidays"]
+    assert params["time"] == "10:30"
+
+
 def test_message_tools_and_settings(console, telegram_server):
     page = console
     page.click('.nav-item[href="#/tools"]')
@@ -595,7 +748,7 @@ def test_message_tools_and_settings(console, telegram_server):
     expect(page.locator("#ai-model")).to_have_value("offline-model")
     expect(page.locator("#ai-key")).to_have_value("")
     page.click("#quick-start")
-    expect(page.locator("#task-account")).to_have_value("bob")
+    expect(page.locator('#task-accounts input[value="bob"]')).to_be_checked()
 
 
 def test_yaml_draft_and_backup(console, tmp_path):

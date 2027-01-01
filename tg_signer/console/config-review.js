@@ -1,7 +1,7 @@
 import { msg, t, localized } from "./i18n.js";
 import { element as el } from "./ui.js";
 import { scheduleLabel } from "./config-fields.js";
-import { actions } from "./rule-form.js";
+import { actions, defaultHolidays, holidayName } from "./rule-form.js";
 
 function quote(text) {
   if (!text) return t("pending");
@@ -64,6 +64,11 @@ function scope(model) {
 function triggerLabel({ type, params }, filters) {
   const context = params.chat_id ? t("defaultPreview", params.chat_id) : "";
   if (type === "startup") return t("startupPreview") + context;
+  if (type === "holiday") {
+    const holidays = (params.holidays ?? defaultHolidays).map(holidayName).join(t("listSeparator")) || t("noHolidays");
+    return t("holidayPreview", holidays, params.time || "09:00")
+      + randomDelay(params.random_seconds) + context;
+  }
   if (type === "timer") {
     const period = params.cron ? scheduleLabel(params.cron)
       : params.interval_seconds ? t("intervalPreview", params.interval_seconds) : t("byActionPreview");

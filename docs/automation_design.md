@@ -36,7 +36,7 @@
 
 - `id`：规则唯一标识（状态持久化主键的一部分）。
 - `enabled`：是否启用。
-- `triggers`：触发器列表（`message/timer/startup`）。
+- `triggers`：触发器列表（`message/timer/holiday/startup`）。
 - `filters`：过滤器（可选）。
 - `handlers`：动作链（按顺序执行）。
 - `vars`：规则级默认变量。
@@ -45,12 +45,13 @@
 
 `Event` 为单次触发执行的输入载体，关键字段：
 
-- `type`：`message/timer/startup`。
+- `type`：`message/timer/holiday/startup`。
 - `chat_id`：当前事件目标会话。
 - `message`：消息事件时的原始消息对象（非消息触发则为空）。
 - `now`：触发时间。
 - `trigger_id`：触发器唯一标识（配置 `id` 或 `rule_id:index`）。
 - `rule_id`：当前规则 ID。
+- `data`：事件附加变量；节假日触发包含 `holiday`、`holiday_id` 和 `holiday_date`。
 
 ### 3.3 状态存储模型
 
@@ -87,7 +88,7 @@
 
 - 以 `rules.<rule_id>.vars` 持久化规则变量。
 - 以 `rules.<rule_id>.triggers.<trigger_id>` 持久化计划时间和触发统计。消息、启动和定时事件都会更新触发次数、上次触发时间和动作链结果。
-- `schedule` 前三项是 Cron、间隔和随机延迟，后面是定时发送的目标对话。启动时，时间参数或目标集合变化会清除 `next_run_at`，保留触发历史。旧版只记录前三项，首次补记目标时若时间参数未变，沿用原排期。
+- `schedule` 对 timer 保存 Cron、间隔和随机延迟；对 holiday 保存发送时间、节日列表和随机延迟；后面是发送目标对话。启动时，时间参数或目标集合变化会清除 `next_run_at`，保留触发历史。旧版只记录前三项，首次补记目标时若时间参数未变，沿用原排期。
 - `send_text`、`reply_text`、`ai_reply` 和 `random_pick` 优先使用动作的 `chat_id`，未指定时使用定时触发器的默认对话。只写变量的动作不计入发送目标。没有内置发送目标时仍比较默认对话。用户名比较忽略大小写。
 - 采用 `_dirty` 标记减少无效 IO（无变更时跳过写盘）。
 
@@ -118,18 +119,19 @@ CLI 入口：`tg-signer automation run <task_name>`，最终调用 `UserAutomati
 4. 过滤器匹配：`chat/from_user/text_rule`。
 5. 创建 `Event` 并进入 `_run_rule` 执行 handler 链。
 
-### 4.3 定时触发链路
+### 4.3 定时与节假日触发链路
 
 `timer_loop` 每 `tick`（默认 1 秒）轮询：
 
-1. 遍历启用规则中的 timer 触发器。
+1. 遍历启用规则中的 timer 与 holiday 触发器。
 2. 从当前用户的状态读取 `next_run_at`。
 3. 若无 `next_run_at`：
-   - 根据 `cron` 或 `interval_seconds` 计算并写入。
+   - timer 根据 `cron` 或 `interval_seconds` 计算并写入。
+   - holiday 根据所选节日的下一个公历/农历日期与发送时间计算并写入；过期的节假日触发不会跨日补发。
 4. 若 `now >= next_run_at`：
    - 执行规则。
    - 优先读取 handler（如 `schedule_next`）可能写入的新 `next_run_at`。
-   - 若未覆盖，再按 timer 默认配置推导下一次执行时间。
+   - 若未覆盖，再按 timer/holiday 默认配置推导下一次执行时间。
    - 写入 `last_run_at` 并持久化。
 
 ### 4.4 启动触发链路
@@ -163,10 +165,10 @@ sequenceDiagram
         TG-->>Engine: on_message(message)
         Engine->>Engine: match_trigger + match_filter
         Engine->>H: _run_rule(event=message)
-    and "timer trigger"
+    and "timer / holiday trigger"
         Engine->>State: get_trigger_next_run(rule, trigger)
         alt "due (now >= next_run)"
-            Engine->>H: _run_rule(event=timer)
+            Engine->>H: _run_rule(event=timer|holiday)
             H->>State: set_trigger_next_run(...) [optional schedule_next]
             Engine->>State: set_trigger_last_run(...)
         else "not due"
@@ -203,6 +205,7 @@ sequenceDiagram
 
 - `ctx.vars` 中的规则变量。
 - `event` 对象。
+- `event.data` 中的事件附加变量（节假日触发包含 `holiday`、`holiday_id`、`holiday_date`）。
 - `message` 对象。
 - `chat_id`、`now`。
 

@@ -29,6 +29,12 @@ from pydantic import (
 from pyrogram.types import Chat, Message
 from typing_extensions import Self, TypeAlias
 
+from tg_signer.holidays import (
+    DEFAULT_HOLIDAY_IDS,
+    normalize_holiday_time,
+    resolve_holidays,
+)
+
 ChatId: TypeAlias = Union[int, str]
 
 
@@ -712,6 +718,25 @@ class TimerTriggerParams(ChatRefsMixin):
     random_seconds: int = Field(default=0, ge=0)
 
 
+class HolidayTriggerParams(ChatRefsMixin):
+    model_config = ConfigDict(extra="forbid")
+
+    chat_id: Optional[Union[int, str]] = None
+    holidays: List[str] = Field(default_factory=lambda: list(DEFAULT_HOLIDAY_IDS))
+    time: str = "09:00"
+    random_seconds: int = Field(default=0, ge=0)
+
+    @field_validator("holidays")
+    @classmethod
+    def _validate_holidays(cls, value: List[str]) -> List[str]:
+        return [holiday.id for holiday in resolve_holidays(value)]
+
+    @field_validator("time")
+    @classmethod
+    def _validate_time(cls, value: str) -> str:
+        return normalize_holiday_time(value)
+
+
 class StartupTriggerParams(ChatRefsMixin):
     model_config = ConfigDict(extra="forbid")
 
@@ -734,13 +759,23 @@ class TimerTriggerConfig(BaseTriggerConfig):
     params: TimerTriggerParams = Field(default_factory=TimerTriggerParams)
 
 
+class HolidayTriggerConfig(BaseTriggerConfig):
+    type: Literal["holiday"]
+    params: HolidayTriggerParams = Field(default_factory=HolidayTriggerParams)
+
+
 class StartupTriggerConfig(BaseTriggerConfig):
     type: Literal["startup"]
     params: StartupTriggerParams = Field(default_factory=StartupTriggerParams)
 
 
 TriggerConfig: TypeAlias = Annotated[
-    Union[MessageTriggerConfig, TimerTriggerConfig, StartupTriggerConfig],
+    Union[
+        MessageTriggerConfig,
+        TimerTriggerConfig,
+        HolidayTriggerConfig,
+        StartupTriggerConfig,
+    ],
     Field(discriminator="type"),
 ]
 
@@ -757,7 +792,7 @@ class FilterConfig(ChatRefsMixin):
 
 class HandlerConfig(BaseModel):
     handler: str
-    trigger_type: Literal["message", "timer", "startup"] | None = None
+    trigger_type: Literal["message", "timer", "holiday", "startup"] | None = None
     params: Dict[str, Any] = Field(default_factory=dict)
 
 

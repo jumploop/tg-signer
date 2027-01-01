@@ -3,7 +3,25 @@ import { $, element as el, field } from "./ui.js";
 import { advanced, examples, revealExample, scheduleFields } from "./config-fields.js";
 
 const matches = { contains: msg("contains"), exact: msg("exact"), regex: msg("regex"), all: msg("allMessages") };
-const triggers = { message: msg("incoming"), timer: msg("timer"), startup: msg("startupTrigger") };
+const triggers = { message: msg("incoming"), timer: msg("timer"), holiday: msg("holidayTrigger"), startup: msg("startupTrigger") };
+export const defaultHolidays = [
+  "new_year", "new_years_eve", "spring_festival", "lantern_festival",
+  "labor_day", "dragon_boat_festival", "mid_autumn_festival", "national_day",
+];
+const holidayKeyById = {
+  new_year: "holidayNewYear", new_years_eve: "holidayNewYearsEve",
+  spring_festival: "holidaySpringFestival", lantern_festival: "holidayLantern",
+  valentines_day: "holidayValentines", womens_day: "holidayWomensDay",
+  labor_day: "holidayLaborDay", childrens_day: "holidayChildrensDay",
+  dragon_boat_festival: "holidayDragonBoat", qixi_festival: "holidayQixi",
+  teachers_day: "holidayTeachersDay", mid_autumn_festival: "holidayMidAutumn",
+  national_day: "holidayNationalDay", double_ninth_festival: "holidayDoubleNinth",
+  christmas_eve: "holidayChristmasEve", christmas: "holidayChristmas",
+};
+export const holidayOptions = Object.entries(holidayKeyById).map(([id, key]) => [id, msg(key)]);
+export function holidayName(id) {
+  return holidayKeyById[id] ? t(holidayKeyById[id]) : id;
+}
 export const actions = {
   send_text: msg("sendText"), reply_text: msg("replyText"), ai_reply: msg("aiReply"), forward: msg("forwardMessage"),
   external_forward: msg("forwardExternal"), server_chan: msg("serverChanPush"), extract_regex: msg("extractRegex"),
@@ -43,6 +61,9 @@ function ruleExamples(automation) {
       value: () => ({ ...monitorItem(), rule_value: t("signupText"), push_via_server_chan: true }) },
   ];
   return [
+    { name: msg("holidayGreeting"), description: msg("holidayGreetingHelp"),
+      value: () => ({ id: "holiday_greeting", triggers: [{ type: "holiday", params: { holidays: [...defaultHolidays], time: "09:00" } }],
+        handlers: [{ handler: "send_text", params: { text: t("holidayGreetingText") } }] }) },
     { name: msg("weekdayName"), description: msg("weekdayHelp"),
       value: () => ({ id: "weekday", triggers: [{ type: "timer", params: { cron: "0 9 * * 1-5" } }],
         handlers: [{ handler: "send_text", params: { text: t("morning") } }] }) },
@@ -62,6 +83,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
   if (!Array.isArray(rules)) throw uiError(automation ? msg("rulesInvalid") : msg("monitorsInvalid"));
   const opened = new WeakSet();
   if (rules[0]) opened.add(rules[0]);
+  let showExamples = !rules.length;
   const edited = () => changed(config);
   function redraw() {
     draw();
@@ -98,6 +120,24 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       else edited();
     };
     return el("label", { className: "checkbox" }, control, label);
+  }
+
+  function holidayChecks(params) {
+    const selected = new Set(params.holidays ?? defaultHolidays);
+    const controls = holidayOptions.map(([id, label]) => {
+      const control = el("input", { type: "checkbox" });
+      control.checked = selected.has(id);
+      control.onchange = () => {
+        if (control.checked) selected.add(id);
+        else selected.delete(id);
+        params.holidays = holidayOptions.map(([key]) => key).filter((key) => selected.has(key));
+        edited();
+      };
+      return el("label", { className: "checkbox" }, control, label);
+    });
+    return el("div", { className: "rule-stack" },
+      note(msg("holidayHint")),
+      el("div", { className: "control-row" }, ...controls));
   }
 
   function json(model, key, label) {
@@ -240,6 +280,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
     } else {
       options.push(target(p, "chat_id", msg("defaultChat")));
       if (type === "timer") options.push(number(p, "random_seconds", msg("randomDelay"), 0, { initial: 0 }));
+      if (type === "holiday") options.push(number(p, "random_seconds", msg("randomDelay"), 0, { initial: 0 }));
       active ||= p.chat_id || p.random_seconds;
     }
     return el("div", { className: "rule-step" },
@@ -247,9 +288,12 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
         item.type = v;
         item.params = { chat_id: p.chat_id };
         if (v === "timer") item.params.cron = "0 9 * * *";
+        if (v === "holiday") Object.assign(item.params, { holidays: [...defaultHolidays], time: "09:00" });
         redraw();
       }), source),
       type === "timer" ? scheduleFields(p, { timezone, changed: edited, previewCron }) : null,
+      type === "holiday" ? el("div", { className: "rule-stack" }, holidayChecks(p),
+        grid(input(p, "time", msg("sendTime"), { type: "time", step: 1, required: true }))) : null,
       type === "startup" ? note(msg("startupNote")) : null,
       sourceHint,
       advanced(type === "message" ? msg("triggerOptions") : msg("timerOptions"), active, grid(...options)),
@@ -395,6 +439,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
   }
 
   function append(rule, example = false) {
+    showExamples = false;
     rules.push(rule);
     opened.add(rule);
     redraw();
@@ -417,14 +462,19 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
   }
 
   function draw() {
-    root.replaceChildren(row(el("h3", { className: "section-title" }, automation ? msg("automationRules") : msg("messageMonitor")),
-      button(automation ? msg("addRule") : msg("addMonitor"), add)),
-      ...rules.map(ruleCard));
+    if (!rules.length) showExamples = true;
+    const samplePicker = showExamples ? examples(ruleExamples(automation), (name, value) => {
+      suggestName(name);
+      append(value, true);
+    }) : null;
+    const header = row(el("h3", { className: "section-title" }, automation ? msg("automationRules") : msg("messageMonitor")),
+      button(automation ? msg("addRule") : msg("addMonitor"), add),
+      automation && !showExamples ? button(msg("showExamples"), () => {
+        showExamples = true;
+        draw();
+      }) : null);
+    root.replaceChildren(...[header, samplePicker, ...rules.map(ruleCard)].filter(Boolean));
     if (!rules.length) {
-      root.prepend(examples(ruleExamples(automation), (name, value) => {
-        suggestName(name);
-        append(value, true);
-      }));
       root.append(note(automation ? msg("combineHelp")
         : msg("monitorHelp")));
     }

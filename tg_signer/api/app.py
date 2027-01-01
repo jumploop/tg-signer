@@ -114,6 +114,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     async def add_console_security_headers(request: Request, call_next):
         response = await call_next(request)
         if request.url.path.startswith("/console"):
+            response.headers["Cache-Control"] = "no-cache"
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
                 "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "

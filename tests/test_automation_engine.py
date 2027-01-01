@@ -15,6 +15,7 @@ from tg_signer.config import (
     AutomationConfig,
     FilterConfig,
     HandlerConfig,
+    HolidayTriggerConfig,
     MessageTriggerConfig,
     RuleConfig,
     TimerTriggerConfig,
@@ -99,11 +100,21 @@ def test_handler_trigger_type_is_optional_and_validated():
         handlers=[
             HandlerConfig(handler="first"),
             HandlerConfig(handler="only_on_start", trigger_type="startup"),
+            HandlerConfig(handler="only_on_holiday", trigger_type="holiday"),
             HandlerConfig(handler="last"),
         ],
     )
-    assert rule.handlers_for("startup") == rule.handlers
+    assert [h.handler for h in rule.handlers_for("startup")] == [
+        "first",
+        "only_on_start",
+        "last",
+    ]
     assert [h.handler for h in rule.handlers_for("message")] == ["first", "last"]
+    assert [h.handler for h in rule.handlers_for("holiday")] == [
+        "first",
+        "only_on_holiday",
+        "last",
+    ]
     with pytest.raises(ValidationError):
         HandlerConfig.model_validate({"handler": "send_text", "trigger_type": "tmer"})
 
@@ -239,6 +250,110 @@ def test_compute_next_run_interval_and_cron(tmp_path):
     next_dt = worker._compute_next_run(trigger, now)
     assert next_dt is not None
     assert next_dt > now
+
+
+def test_compute_holiday_next_run_and_rollover(tmp_path):
+    worker = make_worker(tmp_path)
+    trigger = HolidayTriggerConfig(
+        type="holiday",
+        params={"holidays": ["spring_festival"], "time": "09:00"},
+    )
+    now = datetime(2026, 2, 1, 8, 0, tzinfo=timezone.utc)
+    assert worker._compute_holiday_next_run(trigger, now) == datetime(
+        2026, 2, 17, 9, 0, tzinfo=timezone.utc
+    )
+    after_holiday = datetime(2026, 2, 17, 10, 0, tzinfo=timezone.utc)
+    assert worker._compute_holiday_next_run(trigger, after_holiday) == datetime(
+        2027, 2, 6, 9, 0, tzinfo=timezone.utc
+    )
+
+
+@pytest.mark.asyncio
+async def test_holiday_trigger_runs_and_renders_template(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path)
+    register_builtin_handlers()
+    worker.send_message = AsyncMock()
+    now = datetime(2026, 2, 17, 9, 0, tzinfo=timezone.utc)
+    worker.config = AutomationConfig(
+        rules=[
+            RuleConfig(
+                id="holiday",
+                triggers=[
+                    HolidayTriggerConfig(
+                        id="h",
+                        type="holiday",
+                        params={
+                            "chat_id": -100123,
+                            "holidays": ["spring_festival"],
+                            "time": "09:00",
+                        },
+                    )
+                ],
+                handlers=[
+                    HandlerConfig(
+                        handler="send_text",
+                        params={"text": "{holiday}快乐！{holiday_date}"},
+                    )
+                ],
+            )
+        ]
+    )
+    worker.state.set_trigger_next_run("holiday", "h", now)
+    monkeypatch.setattr("tg_signer.automation.engine.get_now", lambda: now)
+
+    task = asyncio.create_task(worker.timer_loop())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    worker.send_message.assert_awaited_once()
+    assert worker.send_message.await_args.args == (-100123, "春节快乐！2026-02-17")
+    assert worker.state.get_trigger_next_run("holiday", "h") == datetime(
+        2027, 2, 6, 9, 0, tzinfo=timezone.utc
+    )
+
+
+@pytest.mark.asyncio
+async def test_holiday_trigger_skips_expired_run(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path)
+    register_builtin_handlers()
+    worker.send_message = AsyncMock()
+    worker.config = AutomationConfig(
+        rules=[
+            RuleConfig(
+                id="holiday",
+                triggers=[
+                    HolidayTriggerConfig(
+                        id="h",
+                        type="holiday",
+                        params={
+                            "chat_id": -100123,
+                            "holidays": ["spring_festival"],
+                            "time": "09:00",
+                        },
+                    )
+                ],
+                handlers=[HandlerConfig(handler="send_text", params={"text": "祝福"})],
+            )
+        ]
+    )
+    worker.state.set_trigger_next_run(
+        "holiday", "h", datetime(2026, 2, 17, 9, 0, tzinfo=timezone.utc)
+    )
+    now = datetime(2026, 2, 18, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr("tg_signer.automation.engine.get_now", lambda: now)
+
+    task = asyncio.create_task(worker.timer_loop())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    worker.send_message.assert_not_awaited()
+    assert worker.state.get_trigger_next_run("holiday", "h") == datetime(
+        2027, 2, 6, 9, 0, tzinfo=timezone.utc
+    )
 
 
 @pytest.mark.asyncio

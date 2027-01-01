@@ -30,6 +30,23 @@ const PAGE_META = {
   tools: [msg("tools"), "TOOLS"],
   activity: [msg("runtime"), "RUNTIME"],
 };
+const TERMINAL_STATUSES = new Set(["completed", "failed", "stopped"]);
+
+function latestTasks(tasks) {
+  const kept = new Map();
+  for (const task of tasks) {
+    const key = JSON.stringify([task.kind, task.account, task.task_name]);
+    const current = kept.get(key);
+    const live = !TERMINAL_STATUSES.has(task.status);
+    const currentLive = current && !TERMINAL_STATUSES.has(current.status);
+    if (!current || (live && !currentLive)
+      || (live === currentLive && Date.parse(task.started_at) >= Date.parse(current.started_at))) {
+      kept.set(key, task);
+    }
+  }
+  return [...kept.values()].sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
+}
+
 let dialogRequest = 0;
 const state = {
   token: "",
@@ -159,7 +176,7 @@ async function connect(token, storage) {
     return;
   }
   const tasks = await api("/api/v1/tasks");
-  state.tasks = tasks;
+  state.tasks = latestTasks(tasks);
   state.authenticated = true;
   if (storage) {
     clearSavedToken();
@@ -253,7 +270,7 @@ const renderTaskTable = createTaskTable({
 async function loadTasks(render = true) {
   const [tasks, stats] = await Promise.all([api("/api/v1/tasks"),
     state.page === "overview" ? api("/api/v1/sign-records/stats?today_only=true") : null]);
-  state.tasks = tasks;
+  state.tasks = latestTasks(tasks);
   const attempted = stats?.days.reduce((sum, item) => sum + item.attempted, 0);
   if (stats) {
     const succeeded = stats.days.reduce((sum, item) => sum + item.succeeded, 0);
@@ -261,7 +278,7 @@ async function loadTasks(render = true) {
     setText($("#overview-outcome"), attempted
       ? msg("stats", succeeded, attempted - succeeded)
       : msg("noStats"));
-    if (attempted || tasks.length) $("#page-overview").classList.remove("is-new");
+    if (attempted || state.tasks.length) $("#page-overview").classList.remove("is-new");
   }
   updateTaskMetrics();
   if (render) {
@@ -495,10 +512,21 @@ async function followAddress(initial = false) {
 
 let reviewRequest = 0;
 
+function selectedTaskNames() {
+  return $$("#task-names input:checked").map((input) => input.value);
+}
+
+function syncConfigSelection() {
+  const items = $$("#task-names input");
+  $("#task-all-configs").hidden = items.length < 2;
+  setText($("#task-all-configs"),
+    items.length && items.every((item) => item.checked) ? msg("clearSelection") : msg("selectAll"));
+}
+
 async function reviewTask() {
   const id = ++reviewRequest;
   const kind = $("#task-kind").value;
-  const name = $("#task-name").value;
+  const names = selectedTaskNames();
   const oneShot = $("#task-mode").value === "one_shot";
   const submit = $("#submit-task");
   const review = $("#task-review");
@@ -508,19 +536,30 @@ async function reviewTask() {
   submit.disabled = true;
   review.hidden = true;
   effect.textContent = "";
-  if (!name) return;
+  if (!names.length) return;
   $("#task-name-help").textContent = "";
   setText(effect, msg("loadingConfig"));
   try {
-    const { payload } = await api(pathFor(kind, name));
+    const entries = await Promise.all(names.map(async (name) => {
+      const { payload } = await api(pathFor(kind, name));
+      return { name, payload };
+    }));
     if (id !== reviewRequest) return;
-    renderReview(review, kind, payload, { oneShot });
+    const blocks = entries.map(({ name, payload }) => {
+      const body = element("div");
+      renderReview(body, kind, payload, { oneShot });
+      const block = element("div", { className: "review-block" }, element("strong", {}, name), body);
+      block.hidden = body.hidden;
+      return block;
+    });
+    review.replaceChildren(...blocks);
+    review.hidden = blocks.every((block) => block.hidden);
     setText(effect, oneShot ? msg("confirmOneHint")
       : kind === "signer" ? msg("confirmSignHint")
       : kind === "monitor" ? msg("confirmMonitorHint")
       : msg("confirmAutoHint"));
     if (review.hidden) setText(effect, kind === "signer" ? msg("noChatConfig") : msg("noRuleConfig"));
-    submit.disabled = !$("#task-login").hidden || ($("#task-account").disabled && !$("#task-account").value);
+    submit.disabled = !$("#task-login").hidden || !selectedTaskAccounts().length;
   } catch (problem) {
     if (id !== reviewRequest) return;
     effect.textContent = "";
@@ -536,22 +575,21 @@ function updateTaskForm(preferred = "") {
   setText($("#task-dialog-title"), oneShot ? msg("confirmCheckIn") : msg("confirmStart"));
   setText($("#submit-task"), oneShot ? msg("runNow") : msg("startTask"));
   const names = state.configs[kind.value].map((entry) => entry.name);
-  const select = $("#task-name");
+  const list = $("#task-names");
   const help = $("#task-name-help");
-  const missing = preferred && !names.includes(preferred);
-  const options = names.map((name) => element("option", { value: name }, name));
-  if (names.length !== 1 || missing) {
-    options.unshift(element("option", { value: "", disabled: true }, names.length ? msg("pickConfig") : msg("noKind")));
-  }
-  select.replaceChildren(...options);
-  select.disabled = !names.length;
+  const wanted = [preferred].flat().filter(Boolean);
+  const absent = wanted.find((name) => !names.includes(name));
   // 历史任务的配置可能已删除或改名，不能自动改用其他配置。
-  select.value = missing ? "" : preferred || (names.length === 1 ? names[0] : "");
-  setText(help, missing ? msg("missingConfig", preferred) : "");
+  const chosen = absent ? [] : wanted.length ? wanted : names.length === 1 ? names : [];
+  list.replaceChildren(...names.map((name) =>
+    check(name, element("input", { type: "checkbox", value: name }))));
+  for (const input of $$("#task-names input")) input.checked = chosen.includes(input.value);
+  setText(help, absent ? msg("missingConfig", absent) : "");
   if (!names.length) {
     const href = kind.value === "signer" ? "#/configs" : "#/configs/" + kind.value;
     help.append(element("a", { href, className: "text-button", onClick: () => $("#task-dialog").close() }, msg("goNew")));
   }
+  syncConfigSelection();
   reviewTask();
 }
 
@@ -567,10 +605,15 @@ function folderOptions(folders) {
 let folderRequest = 0;
 const recentOption = () => element("option", { value: "" }, msg("scanRecent"));
 
+let folderAccount = "";
+
+function selectedTaskAccounts() {
+  return $$("#task-accounts input:checked").map((input) => input.value);
+}
+
 function syncDialogCount() {
   const folder = $("#task-folder");
-  const multi = $("#task-multi").checked;
-  if (multi) {
+  if (selectedTaskAccounts().length > 1) {
     setValidity(folder, "");
     $("#task-dialog-count").disabled = Boolean($("#task-common-folder").value.trim());
     return;
@@ -584,7 +627,9 @@ function syncDialogCount() {
 
 async function loadFolders(refresh = false, preferred = "") {
   const requestId = ++folderRequest;
-  const account = $("#task-account").value;
+  const accounts = selectedTaskAccounts();
+  const account = accounts.length === 1 ? accounts[0] : "";
+  folderAccount = account;
   const select = $("#task-folder");
   const hint = $("#folder-help");
   const button = $("#reload-folders");
@@ -939,13 +984,16 @@ $("#login-form").onsubmit = async (event) => {
   }
 };
 
-function populateAccounts(select, { accounts, fixed, default_account: defaultAccount, profiles }) {
-  const options = accounts.map((name) => {
-    const suffix = fixed ? msg("fixedSuffix") : name === defaultAccount ? msg("defaultSuffix") : "";
-    const profile = profiles[name];
-    const display = profile ? [profile.name, profile.username && `@${profile.username}`].filter(Boolean).join(" ") : "";
-    return element("option", { value: name }, name, display ? ` · ${display}` : "", suffix);
-  });
+function accountText(name, { fixed, default_account: defaultAccount, profiles }) {
+  const profile = profiles[name];
+  const display = profile ? [profile.name, profile.username && `@${profile.username}`].filter(Boolean).join(" ") : "";
+  const suffix = fixed ? msg("fixedSuffix") : name === defaultAccount ? msg("defaultSuffix") : "";
+  return join([name, display ? ` · ${display}` : "", suffix].filter(Boolean));
+}
+
+function populateAccounts(select, data) {
+  const { accounts, fixed, default_account: defaultAccount } = data;
+  const options = accounts.map((name) => element("option", { value: name }, accountText(name, data)));
   if (!accounts.includes(defaultAccount)) {
     options.unshift(element("option", { value: "", disabled: true },
       accounts.length ? msg("chooseAccount") : msg("notSignedIn")));
@@ -966,35 +1014,42 @@ const settings = createSettings({ api, toast, updateToken(token) {
 const tools = createTools({ api, toast, populateAccounts, pickChat, openTaskLog });
 const configs = createConfigs({ api, toast, pickChat, openLogin, openTaskDialog, loadConfigNames, loadAllConfigs });
 
-function toggleMulti() {
-  const multi = $("#task-multi").checked;
-  $("#task-multi-panel").hidden = $("#task-multi-folder").hidden = !multi;
-  $("#task-single").hidden = $("#task-single-folder").hidden = multi;
-  $("#task-account").required = !multi;
-  if (multi && !$("#task-accounts :checked")) {
-    for (const input of $$("#task-accounts input")) input.checked = input.value === $("#task-account").value;
-  }
+function syncAccountSelection(preferred = "") {
+  const accounts = selectedTaskAccounts();
+  const account = accounts.length === 1 ? accounts[0] : "";
+  const items = $$("#task-accounts input");
+  $("#task-single-folder").hidden = !account;
+  $("#task-multi-folder").hidden = accounts.length < 2;
+  $("#task-all-accounts").hidden = items.length < 2;
+  setText($("#task-all-accounts"),
+    items.length && items.every((item) => item.checked) ? msg("clearSelection") : msg("selectAll"));
+  if (account && (account !== folderAccount || preferred)) return loadFolders(false, preferred);
+  if (!account) folderAccount = "";
   syncDialogCount();
+  return Promise.resolve();
 }
 
 async function loadAccounts(discovery, request) {
-  const select = $("#task-account");
   const login = $("#task-login");
+  const list = $("#task-accounts");
   login.hidden = true;
-  select.disabled = true;
-  $("#task-multi-toggle").hidden = true;
-  $("#task-accounts").replaceChildren();
-  toggleMulti();
-  replaceChildren(select, [element("option", { value: "" }, msg("loadingAccounts"))]);
+  list.replaceChildren();
   $("#account-help").textContent = "";
+  syncAccountSelection();
   loadFolders();
   try {
     const data = await api("/api/v1/accounts");
     if (request !== dialogRequest) return;
-    populateAccounts(select, data);
-    $("#task-multi-toggle").hidden = data.accounts.length < 2;
-    $("#task-accounts").replaceChildren(...data.accounts.map((name) =>
-      check(name, element("input", { type: "checkbox", value: name }))));
+    list.replaceChildren(...data.accounts.map((name) =>
+      check(accountText(name, data), element("input", { type: "checkbox", value: name }))));
+    const preferred = [discovery?.account, data.default_account, data.accounts[0]]
+      .find((name) => name && data.accounts.includes(name)) || "";
+    if (preferred) {
+      for (const input of $$("#task-accounts input")) input.checked = input.value === preferred;
+    }
+    if (discovery?.account && !data.accounts.includes(discovery.account)) {
+      setText($("#account-help"), msg("oldAccount", discovery.account));
+    }
     if (!data.accounts.length) {
       login.hidden = false;
       login.onclick = async () => {
@@ -1003,20 +1058,10 @@ async function loadAccounts(discovery, request) {
         await loadAccounts({ account }, request);
         if (request === dialogRequest) reviewTask();
       };
-    } else if (discovery && data.accounts.includes(discovery.account)) {
-      select.value = discovery.account;
-    } else if (discovery?.account) {
-      setText($("#account-help"), msg("oldAccount", discovery.account));
-      if (!data.fixed) {
-        select.options.add(element("option", { value: "" }, msg("pickAnotherAccount")), 0);
-        select.value = "";
-      }
     }
-    if (!discovery?.account && data.accounts.length === 1) select.value = data.accounts[0];
-    await loadFolders(false, select.value === discovery?.account ? discovery.folder : "");
+    await syncAccountSelection(discovery?.account === preferred ? discovery.folder : "");
   } catch (error) {
     if (request !== dialogRequest) return;
-    replaceChildren(select, [element("option", { value: "" }, msg("accountsFailed"))]);
     setText($("#account-help"), error.status === 404
       ? msg("noAccountsApi")
       : errorMessage(error));
@@ -1046,19 +1091,20 @@ async function openTaskDialog(oneShot = false, name = "", discovery = null) {
 async function submitTask(event) {
   event.preventDefault();
   const mode = $("#task-mode").value;
-  const payload = {
-    task_name: $("#task-name").value.trim(),
-    num_of_dialogs: Number($("#task-dialog-count").value),
-  };
-  const multi = $("#task-multi").checked;
-  const accounts = multi ? $$("#task-accounts input:checked").map((input) => input.value)
-    : [$("#task-account").value].filter(Boolean);
+  const names = selectedTaskNames();
+  const accounts = selectedTaskAccounts();
   const error = $("#task-form-error");
   error.textContent = "";
+  if (!names.length) {
+    setText(error, msg("chooseSaved"));
+    return;
+  }
   if (!accounts.length) {
     setText(error, msg("selectSignedIn"));
     return;
   }
+  const payload = { num_of_dialogs: Number($("#task-dialog-count").value) };
+  const multi = accounts.length > 1;
   const folder = $(multi ? "#task-common-folder" : "#task-folder").value.trim();
   if (!multi && folder && $("#task-folder").disabled) {
     setText(error, msg("waitFolders"));
@@ -1068,13 +1114,10 @@ async function submitTask(event) {
     payload.folder = folder;
     delete payload.num_of_dialogs;
   }
-  if (!payload.task_name) {
-    setText(error, msg("chooseSaved"));
-    return;
-  }
   if (mode === "persistent") payload.kind = $("#task-kind").value;
-  if (multi && !confirm(msg(mode === "persistent" ? "multiConfirm" : "multiCheckIn",
-      accounts.length, payload.task_name))) return;
+  const jobs = accounts.flatMap((account) => names.map((task_name) => ({ account, task_name })));
+  if (jobs.length > 1 && !confirm(msg(mode === "persistent" ? "batchConfirm" : "batchCheckIn",
+      jobs.length, accounts.length, names.length))) return;
 
   const submitButton = $("#submit-task");
   submitButton.disabled = true;
@@ -1082,25 +1125,27 @@ async function submitTask(event) {
   const request = dialogRequest;
   try {
     const path = mode === "one_shot" ? "/api/v1/actions/run-once" : "/api/v1/tasks";
-    const responses = await Promise.allSettled(accounts.map((account) =>
-      api(path, { method: "POST", body: { ...payload, account } })));
+    const responses = await Promise.allSettled(jobs.map((job) =>
+      api(path, { method: "POST", body: { ...payload, ...job } })));
     if (request !== dialogRequest || !state.authenticated) return;
     const failed = responses.flatMap((item, i) =>
-      item.status === "rejected" ? [join([accounts[i], errorMessage(item.reason)], " · ")] : []);
-    if (failed.length === accounts.length) {
+      item.status === "rejected" ? [join([jobs[i].account, jobs[i].task_name, errorMessage(item.reason)], " · ")] : []);
+    if (failed.length === jobs.length) {
       setText(error, join(failed, "\n"));
       return;
     }
     $("#task-dialog").close();
     if (state.page === "configs") {
       const task = responses.find((item) => item.status === "fulfilled").value;
-      const link = multi ? element("a", { className: "text-button", href: "#/tasks" }, msg("viewTasks"))
+      const batch = jobs.length > 1;
+      const link = batch ? element("a", { className: "text-button", href: "#/tasks" }, msg("viewTasks"))
         : element("button", { type: "button", className: "text-button", onClick: () => openTaskLog(task) }, msg("viewThisLog"));
-      $("#config-status").replaceChildren(textNode(msg("submitted", task.task_name)), " ", link);
+      $("#config-status").replaceChildren(
+        textNode(batch ? msg("submittedTasks", jobs.length) : msg("submitted", task.task_name)), " ", link);
     }
     if (failed.length) {
       dialog(msg("partialStart"), ...failed.map((message) => element("div", { className: "result-row" }, message)));
-    } else toast(msg(mode === "one_shot" ? "checkInSubmitted" : "taskStarted", accounts.length));
+    } else toast(msg(mode === "one_shot" ? "checkInSubmitted" : "taskStarted", jobs.length));
     await loadTasks();
   } catch (problem) {
     toast(errorMessage(problem), true);
@@ -1125,17 +1170,30 @@ function bindEvents() {
   $("#quick-sign-log").addEventListener("click", () => {
     state.selectedLog = "signer.log";
   });
-  $("#task-multi").onchange = toggleMulti;
   $("#task-common-folder").oninput = syncDialogCount;
   $("#task-all-accounts").onclick = () => {
     const items = $$("#task-accounts input");
     const checked = items.some((item) => !item.checked);
     for (const item of items) item.checked = checked;
-    setText($("#task-all-accounts"), checked ? msg("clearSelection") : msg("selectAll"));
+    syncAccountSelection();
+    reviewTask();
   };
-  $("#task-account").addEventListener("change", () => {
+  $("#task-accounts").addEventListener("change", () => {
     $("#account-help").textContent = "";
-    loadFolders();
+    syncAccountSelection();
+    reviewTask();
+  });
+  $("#task-all-configs").onclick = () => {
+    const items = $$("#task-names input");
+    const checked = items.some((item) => !item.checked);
+    for (const item of items) item.checked = checked;
+    syncConfigSelection();
+    reviewTask();
+  };
+  $("#task-names").addEventListener("change", () => {
+    $("#task-name-help").textContent = "";
+    syncConfigSelection();
+    reviewTask();
   });
   $("#task-folder").addEventListener("change", syncDialogCount);
   $("#reload-folders").addEventListener("click", () => loadFolders(true));
@@ -1150,10 +1208,9 @@ function bindEvents() {
   $("#cancel-task-dialog").addEventListener("click", () => $("#task-dialog").close());
   $("#task-mode").addEventListener("change", () => {
     $("#task-dialog-count").value = $("#task-mode").value === "one_shot" ? 50 : 20;
-    updateTaskForm($("#task-kind").value === "signer" ? $("#task-name").value : "");
+    updateTaskForm($("#task-kind").value === "signer" ? selectedTaskNames() : []);
   });
   $("#task-kind").addEventListener("change", () => updateTaskForm());
-  $("#task-name").addEventListener("change", reviewTask);
   $("#log-name").addEventListener("change", (event) => {
     state.selectedLog = event.target.value;
     renderLog([], msg("loadingLogs"), true, true);

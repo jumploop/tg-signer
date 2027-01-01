@@ -67,6 +67,7 @@ def test_console_and_static_assets_are_served_without_api_token(anonymous_client
     assert "tg-signer Console" in console.text
     assert 'href="https://github.com/amchii/tg-signer"' in console.text
     assert "default-src 'self'" in console.headers["content-security-policy"]
+    assert console.headers["cache-control"] == "no-cache"
     assert console.headers["referrer-policy"] == "no-referrer"
     assert console.headers["x-content-type-options"] == "nosniff"
 

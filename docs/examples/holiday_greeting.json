@@ -1,0 +1,37 @@
+{
+  "rules": [
+    {
+      "id": "holiday_greeting",
+      "enabled": true,
+      "triggers": [
+        {
+          "type": "holiday",
+          "id": "holiday",
+          "params": {
+            "chat_id": -1001234567890,
+            "holidays": [
+              "new_year",
+              "new_years_eve",
+              "spring_festival",
+              "lantern_festival",
+              "labor_day",
+              "dragon_boat_festival",
+              "mid_autumn_festival",
+              "national_day"
+            ],
+            "time": "09:00",
+            "random_seconds": 300
+          }
+        }
+      ],
+      "handlers": [
+        {
+          "handler": "send_text",
+          "params": {
+            "text": "{holiday}快乐！愿你今天顺顺利利，心情晴朗。"
+          }
+        }
+      ]
+    }
+  ]
+}

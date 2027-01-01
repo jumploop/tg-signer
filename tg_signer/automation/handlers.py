@@ -47,6 +47,7 @@ def render_template(text: Any, event: Event, ctx: AutomationContext) -> Any:
             "event": event,
         }
     )
+    mapping.update(event.data)
     try:
         return text.format_map(mapping)
     except Exception:  # noqa: BLE001
@@ -220,10 +221,11 @@ def load_plugins(handlers_dir: Path, logger: logging.Logger) -> None:
     )
 
 
-def timer_chat_ids(rule: RuleConfig, default_chat: ChatId | None) -> list[ChatId]:
-    """只收集定时触发时向 Telegram 发消息的内置动作目标。"""
+def timer_chat_ids(
+    rule: RuleConfig, default_chat: ChatId | None, trigger_type: str = "timer"
+) -> list[ChatId]:
     targets = []
-    for action in rule.handlers_for("timer"):
+    for action in rule.handlers_for(trigger_type):
         name, params = action.handler, action.params
         if name not in {"send_text", "reply_text", "ai_reply", "random_pick"}:
             continue

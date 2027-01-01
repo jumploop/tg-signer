@@ -662,21 +662,16 @@
               </select>
             </div>
           </div>
-          <div class="field">
-            <label for="task-name" data-i18n="savedConfig"></label>
-            <select id="task-name" required aria-describedby="task-name-help"></select>
+          <div class="rule-stack" id="task-config-panel">
+            <div class="control-row"><strong data-i18n="savedConfig"></strong><button class="text-button" id="task-all-configs" type="button" hidden data-i18n="selectAll"></button></div>
+            <div class="control-row" id="task-names" role="group" data-i18n-aria-label="savedConfig"></div>
             <small id="task-name-help"></small>
           </div>
-          <div class="field" id="task-single">
-            <label for="task-account" data-i18n="runAccount"></label>
-            <select id="task-account" required aria-describedby="account-help"></select>
+          <div class="rule-stack" id="task-account-panel">
+            <div class="control-row"><strong data-i18n="runAccount"></strong><button class="text-button" id="task-all-accounts" type="button" hidden data-i18n="selectAll"></button></div>
+            <div class="control-row" id="task-accounts" role="group" data-i18n-aria-label="runAccount"></div>
             <small id="account-help" role="status"></small>
             <button type="button" id="task-login" class="button button-secondary" hidden data-i18n="loginAccount"></button>
-          </div>
-          <label class="checkbox" id="task-multi-toggle" hidden><input type="checkbox" id="task-multi"> <span data-i18n="multiAccount"></span></label>
-          <div class="rule-stack" id="task-multi-panel" hidden>
-            <div class="control-row"><strong data-i18n="selectAccounts"></strong><button class="text-button" id="task-all-accounts" type="button" data-i18n="selectAll"></button></div>
-            <div class="control-row" id="task-accounts"></div>
             <small class="hint" data-i18n="multiHint"></small>
           </div>
           <details class="extra-fields" id="task-more">

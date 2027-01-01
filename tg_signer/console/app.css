@@ -1771,6 +1771,8 @@ tbody tr:last-child td {
 .config-review .review-warning { color: #88510b; }
 #task-review { max-height: min(13em, 30vh); padding: 12px 15px; overflow: auto; }
 #task-review p { margin-top: 4px; }
+#task-review .review-block + .review-block { margin-top: 10px; padding-top: 10px; border-top: 1px solid #d5e2c6; }
+#task-review .review-block > strong { display: block; color: var(--ink); }
 #task-form .dialog-body { gap: 14px; }
 #task-form :is(small, p):empty { display: none; }
 #task-form .form-error { margin: 0; font-size: 13px; white-space: pre-line; }
@@ -2028,7 +2030,7 @@ input[type=checkbox] { accent-color: var(--green); }
 #page-tasks th { font-size: 11px; white-space: nowrap; }
 #page-tasks .table-action { font-size: 12px; white-space: nowrap; }
 #page-tasks .control-row { gap: 6px; }
-#task-accounts { max-height: 160px; overflow-y: auto; }
+#task-accounts, #task-names { max-height: 160px; overflow-y: auto; }
 #task-form-error { white-space: pre-wrap; overflow-wrap: anywhere; }
 #page-tasks thead label { display: none; }
 @media (max-width: 1120px) {
