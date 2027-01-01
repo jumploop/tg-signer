@@ -98,8 +98,8 @@ uv sync --group dev --group browser --extra api --extra yaml
 
 ## 本分支（jumploop fork）保留的本地能力
 
-- `tg_signer/webui/` 是本地保留的 FastAPI + Vue 图形界面，入口命令仍是 `tg-signer webgui`；上游 `tg_signer/api/`、`tg_signer/console/` 与 `tg-signer serve` 并存，改动公共逻辑时两边都要考虑。
-- `docker/GHCR.Dockerfile` 保留 `cli` 与 `webui` 两个构建 target，发布标签分别为 `latest` 与 `latest-webui`；服务器部署使用 `-webui` 标签。
+- 图形界面统一使用上游的 `tg-signer serve`（`tg_signer/api/` + `tg_signer/console/`）；旧的 Vue WebUI（`tg_signer/webui/`）已移除，`tg-signer webgui` 仅作为兼容别名转调 `serve` 并输出弃用提示。
+- `docker/GHCR.Dockerfile` 的 `cli` 与 `webui` 两个 target 都构建 `tg-signer serve` 镜像，发布标签分别为 `latest` 与 `latest-webui`；服务器部署使用 `-webui` 标签。
 - `BaseUserWorker._call_telegram_api(peer=..., call_with_peer=...)` 在遇到 `PeerIdInvalid` 时会重建 peer 缓存，数字 ID 失败时回退 `@username` 重试一次；新增 Telegram 调用请复用该入口。
-- `SignConfigV3` 拒绝空 `chats`，`AutomationConfig` 拒绝重复的 rule/trigger id；`RuleStateStore` 读取有重试并保留原文件，写入使用带重试的原子写。
+- `SignConfigV3` 校验 `sign_at`，`AutomationConfig` 拒绝重复的 rule/trigger id；`RuleStateStore` 读取有重试并保留原文件，写入使用带重试的原子写。
 - 发布流程：`publish.yml` 在版本标签上运行测试并调用 `docker-publish.yml`，后者按 `cli`/`webui` 矩阵构建并推送。

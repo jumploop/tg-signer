@@ -6,11 +6,11 @@
 
 同步上游 `amchii/tg-signer` 的 `0.11.0`（`ee84c58`），并保留本地定制：
 
-- 保留 `tg_signer/webui/`（Vue 图形界面，`tg-signer webgui`）与 `tg-signer serve`（FastAPI 控制台）并存
+- 图形界面切换为上游 `tg-signer serve`（FastAPI API Server + 内置控制台，入口 `/console/`）；旧 Vue WebUI（`tg_signer/webui/`、`[gui]` extra）已移除，`tg-signer webgui` 保留为兼容别名，转调 `serve` 并输出弃用提示，`--auth-code` 作为 API Token
 - `BaseUserWorker._call_telegram_api()` 遇到 `PeerIdInvalid` 时重建 peer 缓存，数字 ID 失败回退 `@username` 重试一次
 - `SignConfigV3` 校验 `sign_at`，`AutomationConfig` 拒绝重复的 rule/trigger id，`RuleStateStore` 读取重试并保留原文件
 - 空 `chats` 的签到任务按上游语义返回 `empty` 结果（`未配置签到聊天`），不再静默记为已签到
-- Docker 保留 `cli` 与 `webui` 两个构建 target，分别发布 `latest` 与 `latest-webui`
+- Docker 的 `cli` 与 `webui` 两个 target 都构建 `tg-signer serve` 镜像，分别发布 `latest` 与 `latest-webui`
 
 ### 0.11.0
 

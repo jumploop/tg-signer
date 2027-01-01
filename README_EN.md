@@ -41,16 +41,12 @@ On restart, the server resumes active persistent tasks. Paused tasks stay paused
 Run `tg-signer server tasks` in another terminal from the same directory to list managed tasks.
 For remote access, use a reverse proxy with HTTPS. See the [console and server guide](./docs/api_server_usage_en.md) and [API design (Chinese)](./docs/api_server_design.md).
 
-## Web GUI (webgui)
+## About `webgui`
 
-This branch keeps the original Vue web interface. Install `tg-signer[gui]` and run:
-
-```sh
-tg-signer webgui --host 127.0.0.1 --port 8080
-```
-
-Use `--workdir` to choose the working directory, and `TG_SIGNER_GUI_AUTHCODE` or `--auth-code` to set an access code.
-The prebuilt `ghcr.io/jumploop/tg-signer:latest-webui` image runs this interface on port `8080`.
+The old Vue web interface has been removed. `tg-signer webgui` is kept as a deprecated alias: it prints a warning and
+forwards to `tg-signer serve`; `--host`, `--port` and `--auth-code` (used as the API token) still apply. Use
+`tg-signer serve` and open `http://127.0.0.1:8080/console/`. The `ghcr.io/jumploop/tg-signer:latest-webui` image is
+the same as `latest` and runs `tg-signer serve` by default.
 
 ## Console screenshots
 

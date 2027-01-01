@@ -43,7 +43,6 @@ dev = [
     "tox>=4.32.0",
     "fastapi",
     "uvicorn",
-    "qrcode",
     "pyyaml",
 ]
 
@@ -51,11 +50,6 @@ dev = [
 api = [
     "fastapi",
     "uvicorn"
-]
-gui = [
-    "fastapi",
-    "uvicorn",
-    "qrcode",
 ]
 speedup = [
     "tgcrypto"
@@ -82,7 +76,6 @@ exclude = ["tests*", "docs*"]
 
 [tool.setuptools.package-data]
 tg_signer = ["console/*.html", "console/*.css", "console/*.js", "console/*.svg"]
-"tg_signer.webui" = ["static/**/*"]
 
 [tool.ruff]
 line-length = 88

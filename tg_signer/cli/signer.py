@@ -654,7 +654,7 @@ def migrate_sign_records(obj, legacy_user_id: str | None, delete_json: bool):
 
 @tg_signer.command(
     name="webgui",
-    help="启动 WebGUI（需要通过`pip install tg-signer[gui]`安装相关依赖）",
+    help="已弃用：启动 API Server，请改用 `tg-signer serve`",
 )
 @click.option("--host", "-H", "host", default="127.0.0.1", help="监听地址")
 @click.option("--port", "-P", "port", default=8080, help="监听端口")
@@ -682,10 +682,12 @@ def webgui(
     storage_secret: str = None,
     auth_code: str = None,
 ):
-    import os
+    from tg_signer.cli.server import deprecated_webgui
 
-    from tg_signer.webui import AUTH_CODE_ENV, main
-
-    if auth_code:
-        os.environ[AUTH_CODE_ENV] = auth_code
-    main(host=host, port=port, workdir=obj["workdir"])
+    deprecated_webgui(
+        obj,
+        host=host,
+        port=port,
+        auth_code=auth_code,
+        storage_secret=storage_secret,
+    )

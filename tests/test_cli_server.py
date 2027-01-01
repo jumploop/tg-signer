@@ -99,23 +99,23 @@ def test_server_run_once_waits_for_terminal_state(
     assert message in result.output
 
 
-def test_webgui_runs_local_webui(monkeypatch, invoke_cli, tmp_path):
-    import tg_signer.webui as webui_pkg
-
+def test_deprecated_webgui_delegates_to_server(monkeypatch, invoke_cli):
     captured = {}
 
-    def fake_main(host=None, port=None, workdir=None):
-        captured.update(host=host, port=port, workdir=workdir)
+    def fake_run(obj, **kwargs):
+        captured.update(obj=obj, **kwargs)
 
-    monkeypatch.setattr(webui_pkg, "main", fake_main, raising=False)
-    result = invoke_cli(
-        "--workdir", str(tmp_path), "webgui", "--host", "0.0.0.0", "--port", "9001"
-    )
+    monkeypatch.setattr(server_cli, "run_api_server", fake_run)
+    with pytest.warns(DeprecationWarning, match="webgui.*tg-signer serve"):
+        result = invoke_cli(
+            "webgui", "--host", "0.0.0.0", "--port", "9001", "--auth-code", "x"
+        )
 
     assert result.exit_code == 0, result.output
+    assert "webgui 已弃用" in result.output
     assert captured["host"] == "0.0.0.0"
     assert captured["port"] == 9001
-    assert captured["workdir"] == str(tmp_path)
+    assert captured["api_token"] == "x"
 
 
 def test_local_config_write_rejected_while_server_runs(tmp_path, invoke_cli):

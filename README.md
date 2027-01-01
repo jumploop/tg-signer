@@ -41,16 +41,12 @@ tg-signer serve
 在同一目录另开终端，运行 `tg-signer server tasks` 可查看托管任务。
 远程访问请使用 HTTPS 反向代理。详见 [控制台与服务管理](./docs/api_server_usage.md) 和 [API 设计文档](./docs/api_server_design.md)。
 
-## 图形界面（webgui）
+## 关于 `webgui`
 
-本分支保留了原有的 Vue 图形界面，安装 `tg-signer[gui]` 后运行：
-
-```sh
-tg-signer webgui --host 127.0.0.1 --port 8080
-```
-
-可通过 `--workdir` 指定工作目录，通过 `TG_SIGNER_GUI_AUTHCODE` 或 `--auth-code` 设置访问码。
-预构建镜像 `ghcr.io/jumploop/tg-signer:latest-webui` 使用该界面，默认监听 `8080` 端口。
+旧的 Vue 图形界面已移除，`tg-signer webgui` 仅作为兼容别名保留：它会输出弃用提示并转调 `tg-signer serve`，
+`--host`、`--port`、`--auth-code`（作为 API Token）仍然生效。请改用 `tg-signer serve`，
+控制台地址为 `http://127.0.0.1:8080/console/`。预构建镜像 `ghcr.io/jumploop/tg-signer:latest-webui`
+与 `latest` 相同，默认运行 `tg-signer serve`。
 
 ## 控制台截图
 
