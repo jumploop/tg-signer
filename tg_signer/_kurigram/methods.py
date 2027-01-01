@@ -1,18 +1,16 @@
-import asyncio
 import inspect
 from typing import AsyncGenerator, Union
 
 import pyrogram
-from pyrogram import errors, raw, types, utils
+from pyrogram import raw, types, utils
 
 
 class SafeGetForumTopics:
-    """Temporary workaround for Kurigram forum topic pagination.
+    """临时规避 Kurigram 论坛话题分页问题。
 
-    Kurigram may raise AttributeError when the last topic in a page has no
-    ``top_message``. Its ``ForumTopic._parse`` method also changed from sync to
-    async in 2.2.25. Keep these compatibility patches isolated so they can be
-    removed once the supported upstream versions no longer need them.
+    Kurigram 在页面最后一个话题没有 ``top_message`` 时可能抛出 ``AttributeError``；
+    其 ``ForumTopic._parse`` 在 2.2.25 起由同步改为异步。保持该兼容补丁独立，
+    以便上游不再需要时移除。
     """
 
     async def get_forum_topics(
@@ -30,20 +28,15 @@ class SafeGetForumTopics:
         seen_topic_ids = set()
 
         while True:
-            try:
-                result = await self.invoke(
-                    raw.functions.messages.GetForumTopics(
-                        peer=await self.resolve_peer(chat_id),
-                        offset_date=offset_date,
-                        offset_id=offset_id,
-                        offset_topic=offset_topic,
-                        limit=limit,
-                    )
+            result = await self.invoke(
+                raw.functions.messages.GetForumTopics(
+                    peer=await self.resolve_peer(chat_id),
+                    offset_date=offset_date,
+                    offset_id=offset_id,
+                    offset_topic=offset_topic,
+                    limit=limit,
                 )
-            except errors.FloodWait as e:
-                wait_seconds = max(int(getattr(e, "value", 0) or 0), 0) + 1
-                await asyncio.sleep(wait_seconds)
-                continue
+            )
 
             users = {item.id: item for item in result.users}
             chats = {item.id: item for item in result.chats}

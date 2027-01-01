@@ -1,54 +1,37 @@
 import re
 
-from httpx import AsyncClient
+from httpx2 import AsyncClient
+
+SCX_SENDKEY_RE = re.compile(r"^scx-([1-9][0-9]{0,19})-(.+)$")
+SCTP_SENDKEY_RE = re.compile(r"^sctp(\d+)t")
 
 
-def _build_url(sendkey: str) -> str:
-    """SendKey 只与大小写无关地匹配 'sctp'：Server酱本身按小写分派，
-    用户写成 'SCTP1234t...' 或 'sctp1234T...' 都会被当成普通 key 发到
-    sctapi.ftqq.com，然后收到一个莫名其妙的 400/sendkey 错误。
-    """
-    match = re.match(r"sctp(\d+)t", sendkey, re.IGNORECASE)
-    if match:
-        num = match.group(1)
-        return f"https://{num}.push.ft07.com/send/{sendkey}.send"
+def build_send_url(sendkey: str) -> str:
+    sendkey = sendkey.strip()
+    if not sendkey:
+        raise ValueError("Invalid sendkey: cannot be empty")
+    if sendkey.startswith("scx-"):
+        match = SCX_SENDKEY_RE.fullmatch(sendkey)
+        if match:
+            uid = match.group(1)
+            return f"https://{uid}.max.ft07.com/{sendkey}.send"
+        raise ValueError("Invalid ServerChan Max sendkey format")
+    if sendkey.startswith("sctp"):
+        match = SCTP_SENDKEY_RE.match(sendkey)
+        if match:
+            num = match.group(1)
+            return f"https://{num}.push.ft07.com/send/{sendkey}.send"
+        raise ValueError("Invalid sendkey format for sctp")
     return f"https://sctapi.ftqq.com/{sendkey}.send"
 
 
-async def sc_send(sendkey, title, desp=""):
-    """发送 Server酱通知，失败时抛异常。
-
-    原来直接 ``return response.json()``，把结果原样丢给调用方，而调用方
-    （automation 的 server_chan handler）根本不检查返回值。于是**通知失败在
-    规则侧完全看不出来**：
-
-    - SendKey 写错 / 已过期：Server酱用 HTTP 200 + ``{"code": <非0>, "message": ...}``
-      表示业务失败，httpx 不抛异常，规则日志里只有一条 DEBUG「发送通知」，
-      看上去一切正常 —— 而用户根本没收到任何通知；
-    - 被代理/网关拦截返回 HTML 错误页时，``response.json()`` 抛
-      JSONDecodeError，报错里看不出真实原因。
-
-    现在三种失败都显式抛异常：HTTP 非 2xx、响应体不是 JSON、以及响应体里带
-    非 0 的数字 ``code``。引擎会把 handler 异常记成 ERROR 并中断后续 handler，
-    失败因此在日志里可见。
-    """
-    url = _build_url(sendkey)
-    params = {"title": title, "desp": desp}
+async def sc_send(sendkey, title, desp="", options=None):
+    if options is None:
+        options = {}
+    url = build_send_url(sendkey)
+    params = {"title": title, "desp": desp, **options}
     headers = {"Content-Type": "application/json;charset=utf-8"}
     async with AsyncClient(headers=headers) as client:
         response = await client.post(url, json=params)
-        status = response.status_code
-        body = response.text
-        try:
-            result = response.json()
-        except ValueError as exc:
-            raise RuntimeError(
-                f"Server酱响应不是 JSON（HTTP {status}）: {body[:200]}"
-            ) from exc
-    if not 200 <= status < 300:
-        raise RuntimeError(f"Server酱返回 HTTP {status}: {body[:200]}")
-    code = result.get("code") if isinstance(result, dict) else None
-    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-        message = result.get("message", "")
-        raise RuntimeError(f"Server酱返回错误 code={code}: {message or '无说明'}")
+        result = response.json()
     return result

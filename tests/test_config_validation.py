@@ -286,16 +286,15 @@ def test_sign_config_v3_accepts_zero_and_positive_random_seconds():
     )
 
 
-def test_sign_config_v3_rejects_empty_chats():
-    """``chats: []`` 必须在校验层就被拒绝。
+def test_sign_config_v3_allows_empty_chats_but_reports_empty_outcome():
+    """空 ``chats`` 合法，但签到结果必须明确是 ``empty`` 且带错误信息。"""
+    from tg_signer.core import SignResult
 
-    回归：空列表能通过校验，于是 ``sign_once`` 里
-    ``succeeded or not config.chats`` 走的是「写入今日签到记录并返回成功」
-    这一支 —— 记录页显示今日已签到、run-once 退出 0、当天不再重试，而实际
-    一条签到消息都没发。这是「配置合法、行为静默错乱」。
-    """
-    with pytest.raises(ValidationError, match="chats 不能为空"):
-        SignConfigV3(chats=[], sign_at="0 6 * * *")
+    config = SignConfigV3(chats=[], sign_at="0 6 * * *")
+    assert config.chats == []
+    result = SignResult(total=0, failed_chats=[])
+    assert result.outcome == "empty"
+    assert result.error
 
 
 def _rule(rule_id: str, triggers=None) -> RuleConfig:

@@ -16,6 +16,7 @@
 - `tg_signer/automation/engine.py`
   - 主执行器 `UserAutomation`。
   - 负责配置加载、事件监听、定时轮询、规则执行编排。
+  - 显式选择 Folder 时，启动阶段调用共享登录逻辑重新发现对话，并更新用户的 Folder 缓存。自动化任务仍要求指定的 Folder 存在。`client_session()` 按调用上下文控制交互权限。托管任务禁止交互式登录和配置，缺少前置条件时通过任务状态报告失败。
 - `tg_signer/automation/handlers.py`
   - 内置 handler 注册与调用。
   - 插件 handler 动态加载。
@@ -53,12 +54,15 @@
 
 ### 3.3 状态存储模型
 
-状态文件路径：`<workdir>/automations/<task>/state.json`。
+状态目录为 `<workdir>/automations/<task>/`。首次运行该配置的 Telegram 用户沿用
+`state.json`，其他用户独立使用 `state.<user_id>.json`。旧文件没有归属时，在首次成功登录并
+加载配置后写入用户 ID。这样同一套配置可独立调度不同用户的任务。
 
 结构示例：
 
 ```json
 {
+  "user_id": 123456,
   "rules": {
     "cooldown_rule": {
       "vars": {
@@ -68,7 +72,10 @@
       "triggers": {
         "timer1": {
           "next_run_at": "2026-03-02T18:00:00+08:00",
-          "last_run_at": "2026-03-02T17:55:00+08:00"
+          "last_run_at": "2026-03-02T17:55:00+08:00",
+          "count": 1,
+          "outcome": "completed",
+          "schedule": [null, 300, 0, -1001234567890]
         }
       }
     }
@@ -79,7 +86,9 @@
 `RuleStateStore` 约束：
 
 - 以 `rules.<rule_id>.vars` 持久化规则变量。
-- 以 `rules.<rule_id>.triggers.<trigger_id>` 持久化定时元数据。
+- 以 `rules.<rule_id>.triggers.<trigger_id>` 持久化计划时间和触发统计。消息、启动和定时事件都会更新触发次数、上次触发时间和动作链结果。
+- `schedule` 前三项是 Cron、间隔和随机延迟，后面是定时发送的目标对话。启动时，时间参数或目标集合变化会清除 `next_run_at`，保留触发历史。旧版只记录前三项，首次补记目标时若时间参数未变，沿用原排期。
+- `send_text`、`reply_text`、`ai_reply` 和 `random_pick` 优先使用动作的 `chat_id`，未指定时使用定时触发器的默认对话。只写变量的动作不计入发送目标。没有内置发送目标时仍比较默认对话。用户名比较忽略大小写。
 - 采用 `_dirty` 标记减少无效 IO（无变更时跳过写盘）。
 
 ## 4. 运行时流程
@@ -103,29 +112,18 @@ CLI 入口：`tg-signer automation run <task_name>`，最终调用 `UserAutomati
 
 `on_message` 对每条入站消息执行：
 
-1. 把规则链**派发到独立 task** 后立即返回。pyrogram 的
-   `Dispatcher.handler_worker` 在唯一一个 worker 协程里 `await handler.callback(...)`，
-   若在此内联 `await`，一条 `delay: 300` 的规则会让整个账号的所有更新停摆 5 分钟。
-   派发出去的 task 登记在 `_dispatch_tasks`，进程退出时统一取消。
-2. 在该 task 内：遍历启用规则。
-3. 仅处理 `trigger.type == "message"` 的触发器。
-4. 触发器匹配：chat/user/reply 条件。
-5. 过滤器匹配：`chat/from_user/text_rule`。
-6. **同一条规则最多执行一次 handler 链**：多个 trigger 同时命中时取第一条，
-   其余记 DEBUG（否则同群的 `chat_id` 写成 `-100123` 和 `@name` 两种形式
-   就会自动回复两次）。
-7. 创建 `Event` 并进入 `_run_rule` 执行 handler 链。
-
-`_run_rule` 入口处按 `rule.id` 取 `asyncio.Lock` 串行化，保证
-「读 `vars` → 改 → 回写」不会交错（否则带 `timer` + `message` 触发的规则
-会被更新 task 与 `timer_loop` 并发进入，counter 只 +1）。
+1. 遍历启用规则。
+2. 仅处理 `trigger.type == "message"` 的触发器。
+3. 触发器匹配：chat/user/reply 条件。
+4. 过滤器匹配：`chat/from_user/text_rule`。
+5. 创建 `Event` 并进入 `_run_rule` 执行 handler 链。
 
 ### 4.3 定时触发链路
 
 `timer_loop` 每 `tick`（默认 1 秒）轮询：
 
 1. 遍历启用规则中的 timer 触发器。
-2. 从 `state.json` 读取 `next_run_at`。
+2. 从当前用户的状态读取 `next_run_at`。
 3. 若无 `next_run_at`：
    - 根据 `cron` 或 `interval_seconds` 计算并写入。
 4. 若 `now >= next_run_at`：
@@ -193,8 +191,9 @@ sequenceDiagram
 执行器 `_run_rule` 特性：
 
 - 规则变量初始化：`ctx.vars = rule.vars + state.vars`（后者覆盖前者）。
-- handler 串行执行；任一异常会中断当前规则链。
-- 链执行结束后统一回写 `ctx.vars` 到状态存储；`store_state(keys=[...])` 可通过 `ctx.persist_vars` 声明「只回写列出的键」，未声明时维持回写全部 `ctx.vars` 的契约。
+- `RuleConfig.handlers_for` 按动作的 `trigger_type` 筛选，未指定时适用于所有触发方式。`edited_message` 与 `message` 共用消息动作，控制台模拟也使用同一筛选逻辑。
+- 命中的 handler 按配置顺序串行执行，任一异常会中断当前规则链。
+- 链执行结束后统一回写 `ctx.vars` 到状态存储。
 
 ## 6. 模板与变量机制
 
@@ -207,8 +206,7 @@ sequenceDiagram
 - `message` 对象。
 - `chat_id`、`now`。
 
-缺失变量会抛 `TemplateRenderError`，不会把未渲染的 `{var_name}` 原样发给 Telegram；
-正文里本来就是普通花括号的 JSON 请求体不算模板，仍按原样返回。
+缺失变量不会抛错，会保留为 `{var_name}` 原文（`SafeFormatDict`）。
 
 ## 7. 插件机制
 
@@ -254,7 +252,7 @@ HANDLERS = {"my_hello": hello}
 
 ## 9. 兼容性与演进建议
 
-- 所有规则驱动能力都放在 `automation` 子系统；legacy `monitor` 已下线。
+- 新增自动化能力优先放在 `automation` 子系统，而不是 legacy `monitor`。
 - 配置模型变更必须保证向后兼容（或提供自动迁移）。
 - 涉及 Telegram 调用节流/FloodWait 时，复用已有 API 调用封装，避免旁路调用。
 - 新增 handler 时建议同时补充：

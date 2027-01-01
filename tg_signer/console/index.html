@@ -1,0 +1,713 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#14221b">
+    <title>tg-signer Console</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/console/logo.svg">
+    <link rel="stylesheet" href="/console/app.css">
+    <script type="module" src="/console/app.js"></script>
+  </head>
+  <body>
+    <div id="connecting" role="status" data-i18n="connecting"></div>
+    <div class="app-shell" hidden>
+      <aside class="sidebar">
+        <a class="brand" href="#/overview" data-i18n-aria-label="home">
+          <img class="brand-mark" src="/console/logo.svg" width="42" height="42" alt="">
+          <span>
+            <strong>tg-signer</strong>
+            <small>LOCAL CONSOLE</small>
+          </span>
+        </a>
+
+        <nav class="nav" data-i18n-aria-label="navigation">
+          <a class="nav-item is-active" href="#/overview">
+            <span class="nav-icon" aria-hidden="true">◫</span>
+            <span data-i18n="overview"></span>
+          </a>
+          <a class="nav-item" href="#/tasks">
+            <span class="nav-icon" aria-hidden="true">▶</span>
+            <span data-i18n="tasks"></span>
+            <span class="nav-count" id="nav-task-count" hidden>0</span>
+          </a>
+          <a class="nav-item" href="#/accounts">
+            <span class="nav-icon" aria-hidden="true">◎</span>
+            <span data-i18n="accounts"></span>
+          </a>
+          <a class="nav-item" href="#/configs">
+            <span class="nav-icon" aria-hidden="true">⌘</span>
+            <span data-i18n="configs"></span>
+          </a>
+          <a class="nav-item" href="#/tools">
+            <span class="nav-icon" aria-hidden="true">↗</span>
+            <span><span class="full-nav-label" data-i18n="tools"></span><span class="short-nav-label" data-i18n="shortTools"></span></span>
+          </a>
+          <a class="nav-item" href="#/activity">
+            <span class="nav-icon" aria-hidden="true">≋</span>
+            <span><span class="full-nav-label" data-i18n="runtime"></span><span class="short-nav-label" data-i18n="shortRuntime"></span></span>
+          </a>
+          <a class="nav-item" href="#/settings">
+            <span class="nav-icon" aria-hidden="true">⚙</span>
+            <span data-i18n="settings"></span>
+          </a>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="server-state">
+            <span class="state-dot" id="server-state-dot"></span>
+            <span>
+              <small>API SERVER</small>
+              <strong id="server-state-text" data-i18n="checking"></strong>
+            </span>
+          </div>
+          <button class="text-button" id="change-token" type="button" data-i18n="changeToken"></button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">TG-SIGNER / <span id="breadcrumb">OVERVIEW</span></p>
+            <h1 id="page-title" data-i18n="overview"></h1>
+          </div>
+          <div class="topbar-actions">
+            <span class="last-updated" id="last-updated" data-i18n="notUpdated"></span>
+            <a class="text-button" href="https://github.com/amchii/tg-signer" target="_blank" rel="noopener noreferrer"
+               data-i18n-aria-label="repository">GitHub ↗</a>
+            <button class="button button-secondary button-icon" id="refresh-page" type="button" data-i18n-aria-label="refreshPage">↻</button>
+            <button class="button button-primary" id="quick-start" type="button" data-i18n="startTask"></button>
+          </div>
+        </header>
+
+        <section class="page is-active" id="page-overview" aria-labelledby="page-title">
+          <div class="hero-panel">
+            <div>
+              <div id="overview-guide">
+                <ol class="setup-steps">
+                  <li data-i18n="signIn"></li><li data-i18n="createConfig"></li><li data-i18n="startTask"></li>
+                </ol>
+                <h2 id="setup-title"></h2>
+                <p id="setup-hint"></p>
+                <button class="button" type="button" id="first-account" data-i18n="signInTelegram"></button>
+              </div>
+              <div id="overview-stats">
+                <p class="eyebrow eyebrow-light" id="overview-day" data-i18n="checkInsToday"></p>
+                <h2 id="overview-outcome" data-i18n="loadingStats"></h2>
+                <p id="overview-next"></p>
+                <a href="#/activity" class="hero-link" data-i18n="viewCalendar"></a>
+              </div>
+            </div>
+            <div class="hero-meta">
+              <span>SERVER VERSION</span>
+              <strong id="server-version">—</strong>
+            </div>
+          </div>
+
+          <div class="setup-options">
+            <a href="#/configs" class="panel">
+              <strong data-i18n="scheduleCheckIn"></strong>
+              <span data-i18n="scheduleCheckInHint"></span>
+              <small data-i18n="configureSigner"></small>
+            </a>
+            <a href="#/configs/monitor" class="panel">
+              <strong data-i18n="messageMonitor"></strong>
+              <span data-i18n="messageMonitorHint"></span>
+              <small data-i18n="configureMonitor"></small>
+            </a>
+            <a href="#/configs/automation" class="panel">
+              <strong data-i18n="automationRules"></strong>
+              <span data-i18n="automationHint"></span>
+              <small data-i18n="configureAutomation"></small>
+            </a>
+          </div>
+
+          <div class="metric-grid">
+            <a href="#/tasks/active" class="metric-card metric-accent">
+              <span class="metric-label" data-i18n="activeTasks"></span>
+              <strong id="metric-running">—</strong>
+              <small id="metric-paused" data-i18n="includesStarting"></small>
+            </a>
+            <a href="#/tasks/failed" class="metric-card">
+              <span class="metric-label" data-i18n="failedTasks"></span>
+              <strong id="metric-failed">—</strong>
+              <small data-i18n="retainedFailures"></small>
+            </a>
+            <a href="#/configs" class="metric-card">
+              <span class="metric-label" data-i18n="availableConfigs"></span>
+              <strong id="metric-configs">—</strong>
+              <small data-i18n="configKinds"></small>
+            </a>
+            <a href="#/activity/users" class="metric-card">
+              <span class="metric-label" data-i18n="cachedUsers"></span>
+              <strong id="metric-users">—</strong>
+              <small data-i18n="cacheDescription"></small>
+            </a>
+          </div>
+
+          <div class="content-grid">
+            <article class="panel panel-wide">
+              <div class="panel-header">
+                <div>
+                  <p class="eyebrow">RECENT ACTIVITY</p>
+                  <h2 data-i18n="recentTasks"></h2>
+                </div>
+                <a class="text-button" href="#/tasks" data-i18n="viewAll"></a>
+              </div>
+              <div id="recent-tasks"></div>
+            </article>
+
+            <article class="panel quick-panel">
+              <div class="panel-header">
+                <div>
+                  <p class="eyebrow">QUICK ACTIONS</p>
+                  <h2 data-i18n="quickActions"></h2>
+                </div>
+              </div>
+              <button class="quick-action" type="button" id="quick-run-once">
+                <span class="quick-icon">01</span>
+                <span><strong data-i18n="oneCheckIn"></strong><small data-i18n="oneCheckInHint"></small></span>
+                <span aria-hidden="true">→</span>
+              </button>
+              <a class="quick-action" href="#/configs">
+                <span class="quick-icon">02</span>
+                <span><strong data-i18n="editConfig"></strong><small data-i18n="editConfigHint"></small></span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <a class="quick-action" id="quick-sign-log" href="#/activity/logs">
+                <span class="quick-icon">03</span>
+                <span><strong data-i18n="checkInLogs"></strong><small data-i18n="checkInLogsHint"></small></span>
+                <span aria-hidden="true">→</span>
+              </a>
+            </article>
+          </div>
+        </section>
+
+        <section class="page" id="page-tasks" aria-labelledby="page-title">
+          <div class="toolbar">
+            <div class="segmented" id="task-filter" data-i18n-aria-label="filterStatus">
+              <a class="is-active" href="#/tasks" data-i18n="all"></a>
+              <a href="#/tasks/active" data-i18n="running"></a>
+              <a href="#/tasks/paused" data-i18n="pausedFilter"></a>
+              <a href="#/tasks/failed" data-i18n="failed"></a>
+              <a href="#/tasks/finished" data-i18n="finished"></a>
+            </div>
+            <p class="toolbar-note" data-i18n="taskListHelp"></p>
+          </div>
+          <article class="panel table-panel">
+            <div class="task-search">
+              <div class="field"><input type="search" id="task-search" data-i18n-placeholder="searchTaskHint" data-i18n-aria-label="searchTasks"></div>
+              <div class="field"><select id="task-type-filter" data-i18n-aria-label="filterType">
+                <option value="" data-i18n="allTypes"></option><option value="signer" data-i18n="signer"></option><option value="monitor" data-i18n="monitor"></option><option value="automation" data-i18n="automation"></option>
+              </select></div>
+              <div class="field"><select id="task-account-filter" data-i18n-aria-label="filterAccount"><option value="" data-i18n="allAccounts"></option></select></div>
+              <button class="text-button" type="button" id="task-reset" data-i18n="resetFilters"></button>
+            </div>
+            <div class="control-row task-batch" id="task-batch" hidden>
+              <strong id="task-selected"></strong>
+              <button type="button" class="text-button" data-control="pause" data-i18n="pause"></button>
+              <button type="button" class="text-button" data-control="resume" data-i18n="resume"></button>
+              <button type="button" class="text-button" data-control="restart" data-i18n="restart"></button>
+              <button type="button" class="text-button" data-control="stop" data-i18n="stop"></button>
+              <button type="button" class="text-button" id="task-unselect" data-i18n="deselect"></button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th><input type="checkbox" id="task-select-all" data-i18n-aria-label="selectResults"><label for="task-select-all" data-i18n="selectResults"></label></th>
+                    <th data-i18n="task"></th>
+                    <th data-i18n="type"></th>
+                    <th data-i18n="account"></th>
+                    <th data-i18n="status"></th>
+                    <th data-i18n="startAndNext"></th>
+                    <th><span class="sr-only" data-i18n="operations"></span></th>
+                  </tr>
+                </thead>
+                <tbody id="task-table-body"></tbody>
+              </table>
+            </div>
+            <div class="empty-state" id="tasks-empty" hidden>
+              <strong data-i18n="noTasksFound"></strong>
+              <span data-i18n="tasksAppear"></span>
+            </div>
+          </article>
+          <button id="clear-task-history" type="button" class="text-button" data-i18n="clearHistory"></button>
+        </section>
+
+        <section class="page" id="page-accounts" aria-labelledby="page-title">
+          <article class="panel">
+            <div class="panel-header">
+              <div><p class="eyebrow">TELEGRAM</p><h2 data-i18n="accountList"></h2></div>
+              <button class="button button-primary" type="button" id="add-account" data-i18n="addAccount"></button>
+            </div>
+            <p class="toolbar-note" id="accounts-note"></p>
+            <div id="account-list"></div>
+            <a class="button button-primary" href="#/configs" id="account-next" hidden data-i18n="goToConfigs"></a>
+          </article>
+        </section>
+
+        <section class="page" id="page-configs" aria-labelledby="page-title">
+          <div class="config-layout">
+            <div class="config-column">
+              <aside class="panel config-sidebar">
+                <div class="panel-header compact">
+                  <div>
+                    <p class="eyebrow">CONFIGURATIONS</p>
+                    <h2 data-i18n="configList"></h2>
+                  </div>
+                  <button class="button button-secondary button-small" id="new-config" type="button" data-i18n="newConfig"></button>
+                </div>
+                <div class="segmented segmented-fill" id="config-kind">
+                  <a class="is-active" href="#/configs" data-i18n="signer"></a>
+                  <a href="#/configs/monitor" data-i18n="monitor"></a>
+                  <a href="#/configs/automation" data-i18n="automation"></a>
+                </div>
+                <div class="config-list" id="config-list"></div>
+                <div class="config-files">
+                  <button type="button" class="text-button" id="import-config" data-i18n="importConfig"></button>
+                  <button type="button" class="text-button" id="backup-configs" data-i18n="backupAll"></button>
+                  <button type="button" class="text-button" id="restore-configs" data-i18n="restoreBackup"></button>
+                  <input type="file" id="config-file" hidden accept=".json,.yaml,.yml">
+                </div>
+                <p class="config-note" id="config-note"></p>
+              </aside>
+              <section class="panel config-review" id="config-review" hidden></section>
+            </div>
+
+            <div class="panel empty-state" id="config-load-error" role="alert" hidden>
+              <strong></strong>
+              <span></span>
+              <span data-i18n="chooseOrCreate"></span>
+            </div>
+            <article class="panel editor-panel">
+              <div class="editor-header">
+                <div class="field field-name">
+                  <label for="config-name" data-i18n="configName"></label>
+                  <input id="config-name" type="text" autocomplete="off" data-i18n-placeholder="configExample">
+                </div>
+                <div class="segmented" id="editor-mode" data-i18n-aria-label="editorMode">
+                  <button type="button" id="form-mode" data-i18n="form"></button>
+                  <button type="button" id="json-mode">JSON</button>
+                  <button type="button" id="yaml-mode">YAML</button>
+                </div>
+                <div class="control-row config-actions">
+                  <button type="button" class="text-button" id="rename-config" data-i18n="rename"></button>
+                  <button type="button" class="text-button" id="copy-config" data-i18n="copyConfig"></button>
+                  <button type="button" class="text-button" id="export-config" data-i18n="exportConfig"></button>
+                  <button type="button" class="text-button" id="preview-config" data-i18n="simulate"></button>
+                  <button type="button" class="text-button" id="trigger-status" data-i18n="triggers"></button>
+                  <button type="button" class="text-button" id="delete-config" data-i18n="delete"></button>
+                  <span class="dirty-indicator" id="dirty-indicator" hidden data-i18n="unsaved"></span>
+                </div>
+              </div>
+              <div id="signer-form" hidden></div>
+              <div class="editor-wrap">
+                <div class="editor-gutter" aria-hidden="true" id="editor-gutter">1</div>
+                <textarea id="config-editor" wrap="off" spellcheck="false" data-i18n-aria-label="jsonConfig" data-i18n-placeholder="configPlaceholder"></textarea>
+              </div>
+              <div class="editor-footer">
+                <span id="config-status" role="status" data-i18n="selectConfig"></span>
+                <div>
+                  <button class="button button-secondary" id="validate-config" type="button" data-i18n="validate"></button>
+                  <button class="button button-secondary" id="run-config" type="button" data-i18n="runOnce"></button>
+                  <button class="button button-secondary" id="start-config" type="button" data-i18n="startTask"></button>
+                  <button class="button button-primary" id="save-config" type="button" data-i18n="saveConfig"></button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="page" id="page-tools" aria-labelledby="page-title">
+          <div class="segmented activity-tabs" id="tools-tabs">
+            <a href="#/tools" data-i18n="sendMessage"></a>
+            <a href="#/tools/schedule" data-i18n="scheduledMessages"></a>
+            <a href="#/tools/members" data-i18n="groupMembers"></a>
+            <a href="#/tools/topics" data-i18n="topics"></a>
+          </div>
+          <div class="tools-grid">
+            <form id="tool-form" class="panel content-panel rule-stack">
+              <div class="field">
+                <label for="tool-account" data-i18n="telegramAccount"></label>
+                <select required id="tool-account"></select>
+              </div>
+              <div class="field">
+                <label for="tool-chat" data-i18n="chatId"></label>
+                <div class="folder-controls">
+                  <input required id="tool-chat" data-i18n-placeholder="chatHint" autocomplete="off">
+                  <button type="button" class="button button-secondary" id="tool-choose" data-i18n="selectChat"></button>
+                </div>
+                <small id="tool-chat-label"></small>
+              </div>
+              <div class="field" data-tools="send schedule">
+                <label for="tool-topic" data-i18n="topicOptional"></label>
+                <input id="tool-topic" type="number" min="1" data-i18n-placeholder="chooseTopicHint">
+              </div>
+              <div class="field-row" data-tools="send">
+                <div class="field">
+                  <label for="tool-kind" data-i18n="messageType"></label>
+                  <select id="tool-kind"><option value="text" data-i18n="text"></option><option value="dice" data-i18n="dice"></option></select>
+                </div>
+                <div class="field">
+                  <label for="tool-delete" data-i18n="deleteAfter"></label>
+                  <input id="tool-delete" min="0" type="number" data-i18n-placeholder="deleteHint">
+                </div>
+              </div>
+              <div class="field" id="tool-emoji-field" hidden>
+                <label for="tool-emoji" data-i18n="dice"></label>
+                <select id="tool-emoji"><option>🎲</option><option>🎯</option><option>🏀</option><option>⚽</option><option>🎳</option><option>🎰</option></select>
+              </div>
+              <div class="field" id="tool-text-field">
+                <label for="tool-text" data-i18n="messageContent"></label>
+                <textarea id="tool-text" rows="4" data-i18n-placeholder="messagePlaceholder"></textarea>
+              </div>
+              <div class="rule-stack" data-tools="schedule">
+                <div class="field">
+                  <label for="tool-cron" data-i18n="serverCron"></label>
+                  <div class="folder-controls">
+                    <input id="tool-cron" value="0 9 * * *" required>
+                    <button type="button" id="tool-preview" class="button button-secondary" data-i18n="previewTimes"></button>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="tool-times" data-i18n="sendCount"></label>
+                    <input id="tool-times" type="number" min="1" max="1000" required value="1">
+                  </div>
+                  <div class="field">
+                    <label for="tool-random" data-i18n="randomDelay"></label>
+                    <input id="tool-random" type="number" min="0" required value="0">
+                  </div>
+                </div>
+                <small class="hint" data-i18n="telegramScheduling"></small>
+              </div>
+              <div class="rule-stack" data-tools="members">
+                <div class="field">
+                  <label for="tool-keyword" data-i18n="searchMembers"></label>
+                  <input id="tool-keyword" type="search" autocomplete="off">
+                </div>
+                <label class="checkbox"><input id="tool-admin" type="checkbox"> <span data-i18n="adminsOnly"></span></label>
+                <small class="hint" data-i18n="adminHint"></small>
+              </div>
+              <div class="field" data-tools="topics members">
+                <label for="tool-limit" data-i18n="resultLimit"></label>
+                <input id="tool-limit" type="number" value="50" min="1" max="200" required>
+              </div>
+              <div class="control-row">
+                <button class="button button-primary" type="submit" id="tool-submit" data-i18n="sendMessage"></button>
+                <button class="button button-secondary" type="button" data-tools="schedule" id="tool-list" data-i18n="viewScheduled"></button>
+              </div>
+            </form>
+            <article class="panel content-panel">
+              <div class="panel-header">
+                <h2 data-i18n="results"></h2>
+                <button class="text-button" type="button" id="tool-clear" data-i18n="clearDisplay"></button>
+              </div>
+              <div class="result-list" id="tool-result" role="status"></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="page" id="page-activity" aria-labelledby="page-title">
+          <div class="activity-tabs segmented" id="activity-tabs">
+            <a class="is-active" href="#/activity" data-i18n="records"></a>
+            <a href="#/activity/users" data-i18n="userCache"></a>
+            <a href="#/activity/logs" data-i18n="logs"></a>
+          </div>
+
+          <article class="panel activity-panel is-active" id="activity-records">
+            <div class="panel-header">
+              <div><p class="eyebrow">SIGN RECORDS</p><h2 data-i18n="recentRecords"></h2></div>
+              <span class="panel-meta" id="record-count" data-i18n="noRecords"></span>
+            </div>
+            <div class="record-filters">
+              <label class="field"><span class="select-label" data-i18n="task"></span><select id="record-task"></select></label>
+              <label class="field"><span class="select-label" data-i18n="user"></span><select id="record-user"></select></label>
+              <label class="field"><span class="select-label" data-i18n="startDate"></span><input id="record-from" type="date"></label>
+              <label class="field"><span class="select-label" data-i18n="endDate"></span><input id="record-until" type="date"></label>
+              <button class="text-button" type="button" id="record-reset" data-i18n="resetFilters"></button>
+              <button class="button button-secondary" type="button" id="record-export" data-i18n="exportCsv"></button>
+            </div>
+            <div class="record-overview">
+              <div class="record-metrics" id="record-metrics"></div>
+              <div class="calendar">
+                <div class="control-row">
+                  <button class="text-button" type="button" id="prev-month" data-i18n-aria-label="prevMonth">←</button>
+                  <strong id="current-month"></strong>
+                  <button class="text-button" type="button" id="this-month" data-i18n="thisMonth"></button>
+                  <button class="text-button" type="button" id="next-month" data-i18n-aria-label="nextMonth">→</button>
+                </div>
+                <div id="record-calendar" class="calendar-grid"></div>
+              </div>
+            </div>
+            <p class="hint" data-i18n="calendarHint"></p>
+            <div class="record-list" id="record-list"></div>
+            <div class="control-row pager">
+              <span id="record-page" class="hint"></span>
+              <button type="button" class="text-button" id="record-prev" data-i18n="prevPage"></button>
+              <button type="button" class="text-button" id="record-next" data-i18n="nextPage"></button>
+            </div>
+            <details class="maintenance">
+              <summary data-i18n="maintenance"></summary>
+              <div class="rule-stack">
+                <div class="control-row">
+                  <label class="field"><span class="select-label" data-i18n="legacyUser"></span><input id="legacy-user" inputmode="numeric" data-i18n-placeholder="autoUser"></label>
+                  <button id="migrate-records" type="button" class="button button-secondary" data-i18n="migrate"></button>
+                </div>
+                <small class="hint" data-i18n="migrationHint"></small>
+                <div class="control-row">
+                  <label class="field"><span class="select-label" data-i18n="clearBefore"></span><input id="cleanup-date" type="date"></label>
+                  <button id="cleanup-records" type="button" class="button button-danger-text" data-i18n="cleanup"></button>
+                </div>
+                <small class="hint" data-i18n="cleanupHint"></small>
+                <span id="maintenance-status" role="status" class="hint"></span>
+              </div>
+            </details>
+          </article>
+
+          <article class="panel activity-panel" id="activity-users">
+            <div class="panel-header">
+              <div><p class="eyebrow">USER CACHE</p><h2 data-i18n="telegramUsers"></h2></div>
+              <span class="panel-meta" id="user-count" data-i18n="noUsers"></span>
+            </div>
+            <div class="user-grid" id="user-grid"></div>
+          </article>
+
+          <article class="panel activity-panel" id="activity-logs">
+            <div class="panel-header log-header">
+              <div><p class="eyebrow">LIVE LOGS</p><h2 data-i18n="logs"></h2></div>
+              <div class="log-controls">
+                <label class="select-label" for="log-name" data-i18n="logSource"></label>
+                <select id="log-name"></select>
+                <label class="checkbox"><input id="log-auto-refresh" type="checkbox" checked> <span data-i18n="autoRefresh"></span></label>
+              </div>
+            </div>
+            <p class="log-hint" data-i18n="logHint"></p>
+            <pre class="log-view" id="log-view" data-i18n="noLogs"></pre>
+          </article>
+        </section>
+        <section class="page" id="page-settings" aria-labelledby="page-title">
+          <div class="settings-grid" id="settings-grid"></div>
+        </section>
+      </main>
+    </div>
+
+    <template id="auth-template">
+      <div class="auth-layer" id="auth-layer" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <form class="auth-card" id="auth-form" autocomplete="off">
+          <img class="auth-mark" src="/console/logo.svg" width="42" height="42" alt="">
+          <p class="eyebrow">LOCAL API ACCESS</p>
+          <h1 id="auth-title" data-i18n="connectTitle"></h1>
+          <p data-i18n="connectHint"></p>
+          <label for="api-token">API Token</label>
+          <div class="token-field">
+            <input id="api-token" type="password" autocomplete="off" required data-i18n-placeholder="tokenPlaceholder">
+            <button id="toggle-token" type="button" data-i18n-aria-label="toggleToken" data-i18n="show"></button>
+          </div>
+          <label class="checkbox remember-token">
+            <input id="remember-token" type="checkbox" aria-describedby="remember-hint">
+            <span data-i18n="rememberToken"></span>
+          </label>
+          <p id="remember-hint" data-i18n="rememberHint"></p>
+          <p class="form-error" id="auth-error" role="alert"></p>
+          <button class="button button-primary button-block" type="submit" data-i18n="connect"></button>
+          <small data-i18n="tokenHelp"></small>
+        </form>
+      </div>
+    </template>
+
+    <dialog class="task-dialog" id="task-log-dialog" aria-labelledby="task-log-title">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">TASK LOG</p>
+          <h2 id="task-log-title" data-i18n="logs"></h2>
+        </div>
+        <button class="dialog-close" type="button" data-i18n-aria-label="closeLog" autofocus>×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="task-log-meta">
+          <span id="task-log-status"></span>
+          <span id="task-log-info"></span>
+        </div>
+        <pre id="task-log-view" class="log-view" tabindex="0" data-i18n-aria-label="runLog"></pre>
+        <div class="task-log-meta">
+          <span id="task-log-hint" role="status"></span>
+          <label class="checkbox"><input type="checkbox" id="task-log-auto" checked> <span data-i18n="autoRefresh"></span></label>
+          <button type="button" class="button button-secondary button-small" id="task-log-refresh" data-i18n="refresh"></button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="task-dialog" id="recent-chats-dialog" aria-labelledby="recent-chats-title">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">RECENT CHATS</p>
+          <h2 id="recent-chats-title" data-i18n="recentChats"></h2>
+        </div>
+        <button class="dialog-close" type="button" data-i18n-aria-label="closeRecent">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="recent-chats-search" data-i18n="searchRecent"></label>
+          <div class="folder-controls">
+            <input id="recent-chats-search" type="search" autocomplete="off" data-i18n-placeholder="searchChatHint" autofocus>
+            <button class="button button-secondary" id="recent-chats-refresh" type="button" data-i18n="refresh"></button>
+          </div>
+        </div>
+        <span id="recent-chats-status" class="toolbar-note" role="status"></span>
+        <ul id="recent-chats-list" data-i18n-aria-label="recentList"></ul>
+      </div>
+    </dialog>
+
+    <dialog class="task-dialog" id="chat-dialog" aria-labelledby="chat-title">
+      <div class="dialog-header">
+        <div><p class="eyebrow">TELEGRAM</p><h2 id="chat-title" data-i18n="selectCheckInChat"></h2></div>
+        <button class="dialog-close" type="button" data-i18n-aria-label="close">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="field">
+          <label for="chat-account" data-i18n="account"></label>
+          <select id="chat-account"></select>
+        </div>
+        <div class="field">
+          <label for="chat-source" data-i18n="chatSource"></label>
+          <div class="folder-controls">
+            <select id="chat-source"></select>
+            <button class="button button-secondary" id="refresh-chat-folders" type="button" data-i18n="refreshFolders"></button>
+          </div>
+          <small data-i18n="folderHint"></small>
+        </div>
+        <div class="field">
+          <label for="chat-search" data-i18n="searchChats"></label>
+          <div class="folder-controls">
+            <input id="chat-search" type="search" data-i18n-placeholder="searchChatHint" autocomplete="off">
+            <button class="button button-secondary" id="refresh-chats" type="button" data-i18n="refreshChats"></button>
+          </div>
+          <select id="chat-list" size="5" data-i18n-aria-label="chatList"></select>
+          <small id="chat-status" role="status"></small>
+        </div>
+        <div class="field" id="topic-field" hidden>
+          <label for="chat-topic" data-i18n="forumTopic"></label>
+          <select id="chat-topic"></select>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-secondary" type="button" id="cancel-chat" data-i18n="cancel"></button>
+        <button class="button button-primary" type="button" id="choose-chat" disabled data-i18n="addChat"></button>
+      </div>
+    </dialog>
+
+    <dialog class="task-dialog" id="login-dialog" aria-labelledby="login-title">
+      <form id="login-form" autocomplete="off">
+        <div class="dialog-header">
+          <div><p class="eyebrow">TELEGRAM</p><h2 id="login-title" data-i18n="addAccount"></h2></div>
+          <button class="dialog-close" type="button" data-i18n-aria-label="close">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="field">
+            <label for="login-account" data-i18n="accountName"></label>
+            <input id="login-account" required data-i18n-placeholder="localAccount">
+            <small id="login-note"></small>
+          </div>
+          <div class="field" id="login-method-field">
+            <label for="login-method" data-i18n="loginMethod"></label>
+            <select id="login-method">
+              <option value="phone" data-i18n="phoneCode"></option>
+              <option value="session_string" data-i18n="importSession"></option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="login-value" id="login-label"></label>
+            <input id="login-value" required autocomplete="off">
+            <small><span data-i18n="loginSafety"></span> <span id="login-storage"></span></small>
+          </div>
+          <p class="form-error" id="login-error" role="alert"></p>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-secondary" type="button" id="cancel-login" data-i18n="cancel"></button>
+          <button class="button button-primary" id="submit-login"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="task-dialog" id="task-dialog" aria-labelledby="task-dialog-title">
+      <form method="dialog" id="task-form">
+        <div class="dialog-header">
+          <div><p class="eyebrow">START TASK</p><h2 id="task-dialog-title" data-i18n="startTask"></h2></div>
+          <button class="dialog-close" id="close-task-dialog" type="button" data-i18n-aria-label="close">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="field-row">
+            <div class="field">
+              <label for="task-mode" data-i18n="runMode"></label>
+              <select id="task-mode">
+                <option value="persistent" data-i18n="persistentOption"></option>
+                <option value="one_shot" data-i18n="oneShotOption"></option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="task-kind" data-i18n="taskType"></label>
+              <select id="task-kind">
+                <option value="signer" data-i18n="signerOption"></option>
+                <option value="monitor" data-i18n="monitorOption"></option>
+                <option value="automation" data-i18n="automationOption"></option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="task-name" data-i18n="savedConfig"></label>
+            <select id="task-name" required aria-describedby="task-name-help"></select>
+            <small id="task-name-help"></small>
+          </div>
+          <div class="field" id="task-single">
+            <label for="task-account" data-i18n="runAccount"></label>
+            <select id="task-account" required aria-describedby="account-help"></select>
+            <small id="account-help" role="status"></small>
+            <button type="button" id="task-login" class="button button-secondary" hidden data-i18n="loginAccount"></button>
+          </div>
+          <label class="checkbox" id="task-multi-toggle" hidden><input type="checkbox" id="task-multi"> <span data-i18n="multiAccount"></span></label>
+          <div class="rule-stack" id="task-multi-panel" hidden>
+            <div class="control-row"><strong data-i18n="selectAccounts"></strong><button class="text-button" id="task-all-accounts" type="button" data-i18n="selectAll"></button></div>
+            <div class="control-row" id="task-accounts"></div>
+            <small class="hint" data-i18n="multiHint"></small>
+          </div>
+          <details class="extra-fields" id="task-more">
+            <summary data-i18n="discovery"></summary>
+            <div class="rule-stack">
+              <div class="field" id="task-single-folder">
+                <label for="task-folder" data-i18n="folder"></label>
+                <div class="folder-controls">
+                  <select id="task-folder" aria-describedby="folder-purpose folder-help folder-warning folder-error"></select>
+                  <button class="button button-secondary" type="button" id="reload-folders" data-i18n="refresh"></button>
+                </div>
+                <small id="folder-help" role="status"></small>
+                <small id="folder-warning" role="alert" hidden data-i18n="folderUnavailable"></small>
+                <small id="folder-error" role="alert"></small>
+              </div>
+              <div class="field" id="task-multi-folder" hidden>
+                <label for="task-common-folder" data-i18n="commonFolder"></label>
+                <input id="task-common-folder" data-i18n-placeholder="scanFallback">
+              </div>
+              <div class="field">
+                <label for="task-dialog-count" data-i18n="scanCount"></label>
+                <input id="task-dialog-count" type="number" value="20" min="1" max="1000" required>
+                <small id="folder-purpose" data-i18n="scanPurpose"></small>
+              </div>
+            </div>
+          </details>
+          <div class="config-review panel" id="task-review" hidden></div>
+          <p id="task-effect" class="hint"></p>
+          <p class="form-error" id="task-form-error" role="alert"></p>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-secondary" id="cancel-task-dialog" type="button" data-i18n="cancel"></button>
+          <button class="button button-primary" id="submit-task" value="default" aria-describedby="task-effect" data-i18n="startTask"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  </body>
+</html>

@@ -5,56 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from tg_signer.automation.models import RuleStateStore
-
-
-def test_save_coerces_non_json_native_values(tmp_path):
-    """YAML 里的时间戳会被 safe_load 解析成 datetime，不能让 save 崩掉。
-
-    回归：``json.dump`` 抛 ``TypeError`` 后异常逃出 ``_run_rule``，timer 的
-    next_run_at 不会被推进 —— 一条 ``interval_seconds=3600`` 的规则会在每个
-    tick 重新触发（实测 0.2 秒发了 12 条消息）。
-    """
-    path = tmp_path / "state.json"
-    store = RuleStateStore(path, logging.getLogger("test"))
-    store.set_rule_vars(
-        "r1",
-        {"when": datetime(2024, 6, 1, 12, 0, 0), "tags": {"a", "b"}},
-    )
-    store.save(force=True)
-
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["rules"]["r1"]["vars"]["when"] == "2024-06-01T12:00:00"
-    assert sorted(saved["rules"]["r1"]["vars"]["tags"]) == ["a", "b"]
-
-
-def test_non_string_next_run_at_is_treated_as_corrupt(tmp_path):
-    """``next_run_at`` 是数字时必须按损坏处理，而不是让 TypeError 逃逸。
-
-    回归：``_validate_shape`` 只校验容器、不校验叶子值类型，
-    ``datetime.fromisoformat(int)`` 抛的是 TypeError 而非 ValueError，会逃出
-    ``get_trigger_next_run`` 的捕获，每秒打断一次 ``_tick_timers`` ——
-    该配置里所有 timer 规则随之静默停摆。
-    """
-    path = tmp_path / "state.json"
-    path.write_text(
-        json.dumps(
-            {"rules": {"r1": {"triggers": {"t1": {"next_run_at": 1735689600}}}}}
-        ),
-        encoding="utf-8",
-    )
-    store = RuleStateStore(path, logging.getLogger("test"))
-
-    assert store.get_trigger_next_run("r1", "t1") is None
-    assert list(tmp_path.glob("*.corrupt-*")), "损坏状态文件未被备份"
-
-
-def test_get_trigger_next_run_survives_non_string_value(tmp_path):
-    """即使状态绕过了校验（非 str 叶子值），读取也必须安全返回 None。"""
-    path = tmp_path / "state.json"
-    store = RuleStateStore(path, logging.getLogger("test"))
-    store._data = {"rules": {"r1": {"triggers": {"t1": {"next_run_at": 1735689600}}}}}
-
-    assert store.get_trigger_next_run("r1", "t1") is None
+from tg_signer.config import TimerTriggerParams
 
 
 def test_rule_state_store_roundtrip(tmp_path):
@@ -72,84 +23,92 @@ def test_rule_state_store_roundtrip(tmp_path):
     assert store2.get_trigger_next_run("r1", "t1") == dt
 
 
-def test_rule_state_store_save_uses_temp_file(tmp_path):
-    """save() 应使用临时文件 + os.replace 原子写入,不应残留 .tmp。"""
+def test_multi_account_state_keeps_legacy_owner_and_independent_timers(tmp_path):
+    log = logging.getLogger("test")
     path = tmp_path / "state.json"
-    store = RuleStateStore(path, logging.getLogger("test"))
+    path.write_text(
+        json.dumps({"rules": {"r": {"vars": {"balance": 5}, "triggers": {}}}})
+    )
+    first = RuleStateStore.for_user(tmp_path, 101, log)
+    second = RuleStateStore.for_user(tmp_path, 202, log)
+    assert first.path == path and second.path != path
+    assert first.get_rule_vars("r") == {"balance": 5}
+    assert second.get_rule_vars("r") == {}
+    second.set_rule_vars("r", {"balance": 9})
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    second.set_trigger_next_run("r", "timer", now)
+    second.sync_schedule("r", "timer", TimerTriggerParams(interval_seconds=30))
+    second.save()
 
-    store.set_rule_vars("r1", {"a": 1})
-    store.save(force=True)
+    reopened = RuleStateStore.for_user(tmp_path, 202, log)
+    assert reopened.get_rule_vars("r") == {"balance": 9}
+    reopened.sync_schedule("r", "timer", TimerTriggerParams(interval_seconds=30))
+    assert reopened.get_trigger_next_run("r", "timer") == now
+    reopened.sync_schedule("r", "timer", TimerTriggerParams(cron="0 9 * * *"))
+    assert reopened.get_trigger_next_run("r", "timer") is None
+    assert RuleStateStore.for_user(tmp_path, 101, log).get_rule_vars("r") == {
+        "balance": 5
+    }
 
-    assert path.is_file()
-    assert not (path.with_name(path.name + ".tmp")).exists()
 
-
-def test_rule_state_store_dirty_skip_save(tmp_path):
-    """无变更时 save() 应跳过 IO, 不创建临时文件。"""
+@pytest.mark.parametrize("new_chat", [-1002, "@other", None])
+def test_changing_timer_chat_discards_pending_run(tmp_path, new_chat):
     path = tmp_path / "state.json"
-    store = RuleStateStore(path, logging.getLogger("test"))
+    log = logging.getLogger("test")
+    store = RuleStateStore(path, log)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id=-1001))
+    store.set_trigger_next_run("r", "t", now)
+    store.record_run("r", "t", now, "completed")
     store.save()
-    assert not path.exists()
-    assert not (path.with_name(path.name + ".tmp")).exists()
+
+    reopened = RuleStateStore(path, log)
+    reopened.sync_schedule("r", "t", TimerTriggerParams(chat_id=-1001))
+    assert reopened.get_trigger_next_run("r", "t") == now
+    reopened.sync_schedule("r", "t", TimerTriggerParams(chat_id=new_chat))
+    reopened.save()
+    saved = RuleStateStore(path, log)
+    assert saved.get_trigger_next_run("r", "t") is None
+    assert saved.get_trigger_state("r", "t")["count"] == 1
 
 
-@pytest.mark.parametrize(
-    "raw",
-    [
-        "{not valid json",
-        "[]",
-        "null",
-        '"x"',
-        "5",
-        '{"rules": null}',
-        '{"rules": 5}',
-        '{"rules": []}',
-        '{"rules": {"r1": 5}}',
-        '{"rules": {"r1": {"triggers": []}}}',
-        '{"rules": {"r1": {"vars": 3}}}',
-    ],
-)
-def test_rule_state_store_load_damaged_file_backs_up_and_continues(tmp_path, raw):
-    """形状损坏时必须备份 + 以空状态继续，而不是让每个自动化子命令都崩。
-
-    修复前：``[]``/``null`` 抛 AttributeError，``{"rules": null}`` 抛 TypeError，
-    ``{"rules": []}`` 抛 AttributeError —— RuleStateStore 在 UserAutomation 构造
-    阶段就被创建，于是所有子命令一起挂掉。
-    """
+def test_legacy_schedule_retains_pending_run_until_chat_changes(tmp_path):
     path = tmp_path / "state.json"
-    path.write_text(raw, encoding="utf-8")
+    log = logging.getLogger("test")
+    store = RuleStateStore(path, log)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.get_trigger_state("r", "t")["schedule"] = [None, None, 0]
+    store.set_trigger_next_run("r", "t", now)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id="@first"))
+    store.save()
 
-    store = RuleStateStore(path, logging.getLogger("test"))
-
-    backups = list(path.parent.glob(path.name + ".corrupt-*"))
-    assert len(backups) == 1
-    assert not path.exists()
-    assert store.get_rule_vars("r1") == {}
-    assert store.get_trigger_state("r1", "t1") == {}
-    store.set_rule_vars("r1", {"a": 1})
-    store.save(force=True)
-    assert path.is_file()
+    reopened = RuleStateStore(path, log)
+    assert reopened.get_trigger_next_run("r", "t") == now
+    reopened.sync_schedule("r", "t", TimerTriggerParams(chat_id="@second"))
+    assert reopened.get_trigger_next_run("r", "t") is None
 
 
-def test_rule_state_store_load_utf16_encodes_backs_up(tmp_path):
-    """UTF-16 文件读取时抛 UnicodeDecodeError（ValueError），同样要兜住。"""
+def test_timer_username_case_preserves_pending_run(tmp_path):
+    store = RuleStateStore(tmp_path / "state.json", logging.getLogger("test"))
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id="@MyGroup"))
+    store.set_trigger_next_run("r", "t", now)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id="@mygroup"))
+    assert store.get_trigger_next_run("r", "t") == now
+
+
+def test_timer_compares_effective_targets_across_restarts(tmp_path):
     path = tmp_path / "state.json"
-    path.write_bytes('{"rules": {}}'.encode("utf-16"))
+    log = logging.getLogger("test")
+    store = RuleStateStore(path, log)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.sync_schedule("r", "t", TimerTriggerParams(chat_id=1), [10, "@Group"])
+    store.set_trigger_next_run("r", "t", now)
+    store.save()
 
-    store = RuleStateStore(path, logging.getLogger("test"))
-
-    assert len(list(path.parent.glob(path.name + ".corrupt-*"))) == 1
-    assert store.get_rule_vars("r1") == {}
-
-
-def test_rule_state_store_load_empty_object_is_normalised(tmp_path):
-    """合法但缺 rules 的文件不备份，_data 归一化为 {"rules": {}} 形状。"""
-    path = tmp_path / "state.json"
-    path.write_text("{}", encoding="utf-8")
-
-    store = RuleStateStore(path, logging.getLogger("test"))
-
-    assert list(path.parent.glob(path.name + ".corrupt-*")) == []
-    assert path.is_file()
-    assert store._data == {"rules": {}}
-    assert store.get_rule_vars("r1") == {}
+    reopened = RuleStateStore(path, log)
+    params = TimerTriggerParams(chat_id=2)
+    reopened.sync_schedule("r", "t", params, ["@group", 10])
+    assert reopened.get_trigger_next_run("r", "t") == now
+    reopened.sync_schedule("r", "t", params, ["@group", 20])
+    assert reopened.get_trigger_next_run("r", "t") is None

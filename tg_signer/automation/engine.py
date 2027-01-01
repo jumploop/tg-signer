@@ -1,21 +1,18 @@
 import asyncio
-import json
 import logging
 import random
 import re
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Tuple, Union
+from typing import Iterable, List, Optional, Union
 
-from croniter import CroniterError, croniter
+from croniter import CroniterBadCronError, croniter
 from pyrogram import filters
 from pyrogram.handlers import EditedMessageHandler, MessageHandler
-from pyrogram.methods.utilities.idle import idle
 from pyrogram.types import Message
 
 from tg_signer.config import (
-    AUTOMATION_CONFIG_FILE_NAMES,
-    YAML_CONFIG_SUFFIXES,
     AutomationConfig,
     FilterConfig,
     HandlerConfig,
@@ -23,26 +20,21 @@ from tg_signer.config import (
     RuleConfig,
     TimerTriggerConfig,
     TriggerConfig,
-    find_automation_config_file,
-    normalize_chat_ref,
-    read_automation_config_payload,
+    match_sender,
 )
 from tg_signer.core import BaseUserWorker, get_now
-from tg_signer.utils import safe_regex_search, write_json_atomic, write_text_atomic
 
+from .config_io import automation_path, read_automation
 from .handlers import (
     get_handler,
     list_handlers,
     load_plugins,
     register_builtin_handlers,
+    timer_chat_ids,
 )
 from .models import AutomationContext, Event, RuleStateStore
 
 logger = logging.getLogger("tg-signer")
-
-STARTUP_TRIGGER_TYPE = "startup"
-TIMER_TRIGGER_TYPE = "timer"
-MESSAGE_TRIGGER_TYPE = "message"
 
 
 class UserAutomation(BaseUserWorker[AutomationConfig]):
@@ -60,17 +52,16 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._state: Optional[RuleStateStore] = None
+        self._state: RuleStateStore | None = None
         self._tick_seconds = 1.0
-        self._rule_locks: Dict[str, asyncio.Lock] = {}
-        self._dispatch_tasks: "set[asyncio.Task]" = set()
+        # 按 chat_id -> message_id 缓存最近消息，供后续 wait_for/复杂 handler 复用。
+        self._message_cache: dict[int, OrderedDict[int, Message]] = defaultdict(
+            OrderedDict
+        )
+        self._message_cache_limit = 200
 
-    def _rule_lock(self, rule_id: str) -> asyncio.Lock:
-        lock = self._rule_locks.get(rule_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._rule_locks[rule_id] = lock
-        return lock
+    def ensure_ctx(self):
+        return {}
 
     @property
     def state(self) -> RuleStateStore:
@@ -78,112 +69,48 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             self._state = RuleStateStore(self.task_dir / "state.json", logger)
         return self._state
 
-    @classmethod
-    def list_task_names(cls, workdir: Union[str, Path]) -> List[str]:
-        """列出已有自动化任务目录名（只读，不创建任何目录）。
+    @property
+    def state_file(self) -> Path:
+        return self.state.path
 
-        `automation list` 需要一个不构造 worker 的入口:构造 worker 会带上
-        默认任务名并据此建目录,把「列出」变成「创建」。
-        """
-        tasks_dir = Path(workdir) / cls._tasks_dir
-        if not tasks_dir.is_dir():
-            return []
-        return sorted(path.name for path in tasks_dir.iterdir() if path.is_dir())
+    @property
+    def handlers_dir(self) -> Path:
+        return self.workdir / "handlers"
 
-    def config_dir_path(self) -> Path:
-        """任务配置目录路径(只拼路径,不创建目录)。"""
-        return self.workdir / self._tasks_dir / self.task_name
-
-    def find_existing_config_file(self) -> Optional[Path]:
-        """返回已存在的配置文件;都不存在时返回 ``None``,且不创建任何目录。
-
-        只读命令必须用它而不是 :meth:`_resolve_config_file`:后者经 ``task_dir``
-        会创建任务目录,于是 ``automation validate <打错的task>`` 会在磁盘上
-        留下一个空的 ``<workdir>/automations/<task>/`` 目录,随后被 ``list``
-        当成真实任务列出来。
-        """
-        return find_automation_config_file(self.config_dir_path())
-
-    def _resolve_config_file(self) -> Path:
-        return find_automation_config_file(self.task_dir) or (
-            self.task_dir / AUTOMATION_CONFIG_FILE_NAMES[0]
-        )
-
-    def load_config(self) -> AutomationConfig:  # type: ignore[override]
-        config_path = self._resolve_config_file()
+    def load_config(
+        self, cfg_cls: Optional[type[AutomationConfig]] = None
+    ) -> AutomationConfig:  # type: ignore[override]
+        cfg_cls = cfg_cls or self.cfg_cls
+        config_path = automation_path(self.task_dir)
         self.log(f"读取自动化配置: {config_path}", level="DEBUG")
         if not config_path.exists():
             self.log("配置文件不存在，生成模板配置", level="INFO")
             config = self.reconfig()
         else:
-            payload = read_automation_config_payload(config_path)
-            config, from_old, err = self.cfg_cls.load_checked(payload)
-            if config is None:
-                raise ValueError(f"无法解析配置: {config_path}（{err or '未知原因'}）")
+            payload, _ = read_automation(config_path)
+            loaded = cfg_cls.load(payload)
+            if loaded is None:
+                raise ValueError(f"无法解析配置: {config_path}")
+            config, from_old = loaded
+            if config_path.suffix in {".yml", ".yaml"}:
+                self.config = config
+                self.log(
+                    f"配置加载完成: rules={len(config.rules)} (yaml)", level="INFO"
+                )
+                return config
             if config_path.suffix == ".json" and from_old:
                 self.write_config(config)
                 self.log("检测到旧版配置并已自动迁移为当前结构", level="INFO")
         self.config = config
-        suffix = " (yaml)" if config_path.suffix in YAML_CONFIG_SUFFIXES else ""
-        self.log(f"配置加载完成: rules={len(config.rules)}{suffix}", level="INFO")
+        self.log(f"配置加载完成: rules={len(config.rules)}", level="INFO")
         return config
 
     def export(self):  # type: ignore[override]
-        config_path = self.find_existing_config_file() or (
-            self.config_dir_path() / AUTOMATION_CONFIG_FILE_NAMES[0]
-        )
+        config_path = automation_path(self.task_dir)
         if not config_path.exists():
             raise FileNotFoundError(f"配置不存在: {config_path}")
         with open(config_path, "r", encoding="utf-8") as fp:
             return fp.read()
-
-    def _parse_import_payload(self, config_str: str) -> Dict[str, object]:
-        try:
-            payload = json.loads(config_str)
-        except ValueError:
-            try:
-                import yaml  # type: ignore
-            except ModuleNotFoundError as exc:
-                raise ValueError(
-                    "导入内容不是合法JSON，且未安装pyyaml无法按YAML解析"
-                ) from exc
-            try:
-                payload = yaml.safe_load(config_str)
-            except yaml.YAMLError as exc:
-                raise ValueError(f"无法解析导入内容: {exc}") from exc
-        if not isinstance(payload, dict):
-            raise ValueError("导入内容必须是JSON/YAML对象")
-        return payload
-
-    def _write_config_payload(self, path: Path, config: AutomationConfig) -> None:
-        payload = config.to_jsonable()
-        if path.suffix in YAML_CONFIG_SUFFIXES:
-            try:
-                import yaml  # type: ignore
-            except ModuleNotFoundError as exc:
-                raise ValueError("未安装pyyaml，无法写入YAML配置") from exc
-            write_text_atomic(
-                path,
-                yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
-            )
-            return
-        write_json_atomic(path, payload)
-
-    def import_(self, config_str: str) -> None:  # type: ignore[override]
-        """按目标文件格式落盘。
-
-        `export()` 导出的是解析后配置文件(可能是 YAML)的原文,而基类实现一律写
-        `<task>/config.json`:YAML 文本落进 config.json 后会遮蔽 config.yaml 并
-        解析失败。这里先解析(JSON 优先、YAML 兜底)、校验,再按目标文件格式序列化。
-        """
-        target = self._resolve_config_file()
-        payload = self._parse_import_payload(config_str)
-        config, _from_old, err = self.cfg_cls.load_checked(payload)
-        if config is None:
-            raise ValueError(f"无法解析导入配置（{err or '未知原因'}）")
-        self._write_config_payload(target, config)
-        self.config = config
-        self.log(f"配置已导入: {target}", level="INFO")
 
     def ask_for_config(self) -> AutomationConfig:
         return self.template_config()
@@ -223,61 +150,76 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
 
     async def run(
         self,
-        num_of_dialogs: Optional[int] = 50,
+        num_of_dialogs: int = 20,
+        stop_event: asyncio.Event | None = None,
         folder: Optional[str] = None,
     ):
-        if self.user is None:
-            await self.login(num_of_dialogs, print_chat=True, folder=folder)
+        with self.session_lease():
+            if self.user is None or folder is not None:
+                await self.login(num_of_dialogs, print_chat=True, folder=folder)
 
-        cfg = self.load_config()
-        if cfg.requires_ai:
-            self.ensure_ai_cfg()
+            cfg = self.load_config(self.cfg_cls)
+            if cfg.requires_ai:
+                self.ensure_ai_cfg()
 
-        register_builtin_handlers()
-        load_plugins(self.workdir / "handlers", logger)
-        self.log(f"已注册 handlers 数量: {len(list_handlers())}", level="INFO")
+            self._state = RuleStateStore.for_user(self.task_dir, self.user.id, logger)
+            for rule in cfg.rules:
+                for index, trigger in enumerate(rule.triggers):
+                    if trigger.type == "timer":
+                        self.state.sync_schedule(
+                            rule.id,
+                            self.trigger_id(rule, trigger, index),
+                            trigger.params,
+                            timer_chat_ids(rule, trigger.params.chat_id),
+                        )
+            self.state.save()
+            register_builtin_handlers()
+            load_plugins(self.handlers_dir, logger)
+            self.log(
+                f"已注册 handlers 数量: {len(list(list_handlers()))}",
+                level="INFO",
+            )
 
-        self.app.add_handler(MessageHandler(self.on_message, filters.all))
-        self.app.add_handler(EditedMessageHandler(self.on_edited_message, filters.all))
-        async with self.app:
-            startup_tasks: List[asyncio.Task] = [
-                asyncio.create_task(self.run_startup(rule))
-                for rule in cfg.rules
-                if rule.enabled
-                and any(
-                    trigger.type == STARTUP_TRIGGER_TYPE for trigger in rule.triggers
-                )
-            ]
-            self.log(f"startup 任务数: {len(startup_tasks)}", level="DEBUG")
-            timer_task: asyncio.Task = asyncio.create_task(self.timer_loop())
-            for task in (*startup_tasks, timer_task):
-                task.add_done_callback(self._on_dispatch_done)
-            self.log("开始自动化运行...")
-            try:
-                await idle()
-            finally:
-                for task in startup_tasks:
-                    task.cancel()
-                timer_task.cancel()
-                await self._cancel_dispatch_tasks()
+            message_handler = MessageHandler(self.on_message, filters.all)
+            edited_handler = EditedMessageHandler(self.on_edited_message, filters.all)
+            async with self.client_session():
+                async with self.registered_handlers(
+                    message_handler,
+                    edited_handler,
+                ):
+                    # startup trigger 每条规则只在进程启动后执行一次。
+                    startup_tasks = [
+                        asyncio.create_task(self.run_startup(rule))
+                        for rule in cfg.rules
+                        if rule.enabled and self._has_trigger(rule, "startup")
+                    ]
+                    self.log(
+                        f"startup 任务数: {len(startup_tasks)}",
+                        level="DEBUG",
+                    )
+                    # timer trigger 统一由轮询调度循环驱动。
+                    timer_task = asyncio.create_task(self.timer_loop())
+                    try:
+                        self.log_progress("开始自动化运行...")
+                        await self.wait_until_stopped(stop_event)
+                    finally:
+                        for task in [*startup_tasks, timer_task]:
+                            task.cancel()
+                        await asyncio.gather(
+                            *startup_tasks,
+                            timer_task,
+                            return_exceptions=True,
+                        )
 
-    @staticmethod
-    def _iter_triggers(
-        rule: RuleConfig, trigger_type: str
-    ) -> Iterator[Tuple[int, TriggerConfig]]:
-        """按类型取出规则下的触发器，连同下标一起给出（`_trigger_id` 需要它）。
-
-        三条驱动路径都必须按类型筛选，收敛到这一处，避免每个循环各写一遍
-        `trigger.type != "..."` 而漏掉某个分支。
-        """
-        for index, trigger in enumerate(rule.triggers):
-            if trigger.type == trigger_type:
-                yield index, trigger
+    def _has_trigger(self, rule: RuleConfig, trigger_type: str) -> bool:
+        return any(trigger.type == trigger_type for trigger in rule.triggers)
 
     async def run_startup(self, rule: RuleConfig) -> None:
-        for index, trigger in self._iter_triggers(rule, STARTUP_TRIGGER_TYPE):
+        for index, trigger in enumerate(rule.triggers):
+            if trigger.type != "startup":
+                continue
             trigger_params = trigger.params
-            trigger_id = self._trigger_id(rule, trigger, index)
+            trigger_id = self.trigger_id(rule, trigger, index)
             self.log(
                 f"执行 startup 触发: rule={rule.id}, trigger={trigger_id}",
                 level="DEBUG",
@@ -293,175 +235,86 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             await self._run_rule(rule, event)
 
     async def timer_loop(self) -> None:
-        """轮询调度循环。
-
-        异常必须被关在这一层:该协程是 ``create_task`` 起的、无人 await,
-        一旦抛出就只会以 "Task exception was never retrieved" 的形式被 GC
-        打印,进程照常存活但**所有 timer 规则永久不再触发**(静默失效)。
-        """
         self.log(f"timer 轮询启动, tick={self._tick_seconds}s", level="DEBUG")
         while True:
-            try:
-                await self._tick_timers()
-            except Exception:  # noqa: BLE001
-                logger.exception("timer 轮询异常，%ss 后继续", self._tick_seconds)
-            await asyncio.sleep(self._tick_seconds)
-
-    async def _tick_timers(self) -> None:
-        """遍历所有 timer trigger,到期即执行一轮规则。"""
-        now = get_now()
-        cfg = self.config
-        for rule in cfg.rules:
-            if not rule.enabled:
-                continue
-            for index, timer_trigger in self._iter_triggers(rule, TIMER_TRIGGER_TYPE):
-                trigger_id = self._trigger_id(rule, timer_trigger, index)
-                next_run = self.state.get_trigger_next_run(rule.id, trigger_id)
-                if next_run is None:
-                    next_run = self._compute_next_run(timer_trigger, now)
-                    if next_run:
+            now = get_now()
+            cfg = self.config
+            for rule in cfg.rules:
+                if not rule.enabled:
+                    continue
+                for index, trigger in enumerate(rule.triggers):
+                    if trigger.type != "timer":
+                        continue
+                    timer_trigger = trigger
+                    trigger_id = self.trigger_id(rule, trigger, index)
+                    next_run = self.state.get_trigger_next_run(rule.id, trigger_id)
+                    if next_run is None:
+                        # 首次见到该 trigger，计算并写入 next_run_at。
+                        next_run = self._compute_next_run(timer_trigger, now)
+                        if next_run:
+                            self.state.set_trigger_next_run(
+                                rule.id, trigger_id, next_run
+                            )
+                            self.state.save()
+                            self.log(
+                                f"初始化 timer 下次执行: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat()}",
+                                level="DEBUG",
+                            )
+                        else:
+                            self.log(
+                                f"timer 未配置 cron/interval: rule={rule.id}, trigger={trigger_id}",
+                                level="DEBUG",
+                            )
+                        continue
+                    if now >= next_run:
+                        self.log(
+                            f"触发 timer: rule={rule.id}, trigger={trigger_id}, due={next_run.isoformat()}",
+                            level="DEBUG",
+                        )
+                        event = Event(
+                            type="timer",
+                            chat_id=timer_trigger.params.chat_id,
+                            message=None,
+                            now=now,
+                            trigger_id=trigger_id,
+                            rule_id=rule.id,
+                        )
+                        await self._run_rule(rule, event)
+                        next_run = self.state.get_trigger_next_run(rule.id, trigger_id)
+                        if not next_run or next_run <= now:
+                            # 未被 schedule_next 覆盖时，按 trigger 默认策略推导下一次。
+                            next_run = self._compute_next_run(timer_trigger, now)
                         self.state.set_trigger_next_run(rule.id, trigger_id, next_run)
                         self.state.save()
                         self.log(
-                            f"初始化 timer 下次执行: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat()}",
+                            f"timer 执行完成: rule={rule.id}, trigger={trigger_id}, next={next_run.isoformat() if next_run else 'None'}",
                             level="DEBUG",
                         )
-                    else:
-                        self.log(
-                            f"timer 未配置 cron/interval: rule={rule.id}, trigger={trigger_id}",
-                            level="DEBUG",
-                        )
-                    continue
-                if now >= next_run:
-                    self.log(
-                        f"触发 timer: rule={rule.id}, trigger={trigger_id}, due={next_run.isoformat()}",
-                        level="DEBUG",
+            if self.on_schedule:
+                pending = (
+                    self.state.get_trigger_next_run(
+                        rule.id, self.trigger_id(rule, trigger, i)
                     )
-                    event = Event(
-                        type="timer",
-                        chat_id=timer_trigger.params.chat_id,
-                        message=None,
-                        now=now,
-                        trigger_id=trigger_id,
-                        rule_id=rule.id,
-                    )
-                    default_next = self._compute_next_run(timer_trigger, now)
-                    self.state.set_trigger_next_run(rule.id, trigger_id, default_next)
-                    self.state.set_trigger_last_run(rule.id, trigger_id, now)
-                    self.state.save()
-                    task = asyncio.ensure_future(
-                        self._run_timer_rule(rule, event, timer_trigger)
-                    )
-                    self._dispatch_tasks.add(task)
-                    task.add_done_callback(self._dispatch_tasks.discard)
-                    task.add_done_callback(self._on_dispatch_done)
-                    self.log(
-                        f"timer 已派发: rule={rule.id}, trigger={trigger_id}",
-                        level="DEBUG",
-                    )
-
-    async def _run_timer_rule(
-        self,
-        rule: RuleConfig,
-        event: Event,
-        timer_trigger: TimerTriggerConfig,
-    ) -> None:
-        """执行一次 timer 规则，并在结束时推进 next_run_at。
-
-        异常只在单条规则范围内处理，不能让 ``_tick_timers`` 后面的规则停摆。
-        next_run_at 在派发前已同步推进；这里只处理 ``schedule_next`` 的覆盖，
-        保证它写入的新值不会被默认间隔盖掉。
-        """
-        trigger_id = event.trigger_id
-        try:
-            await self._run_rule(rule, event)
-        except Exception:  # noqa: BLE001
-            self.log(
-                f"timer 规则执行异常，已跳过本轮: rule={rule.id}, trigger={trigger_id}",
-                level="ERROR",
-            )
-            logger.exception("timer 规则执行异常: rule=%s", rule.id)
-        finally:
-            advanced = self.state.get_trigger_next_run(rule.id, trigger_id)
-            if not advanced or advanced <= event.now:
-                advanced = self._compute_next_run(timer_trigger, event.now)
-            self.state.set_trigger_next_run(rule.id, trigger_id, advanced)
-            self.state.save()
-            self.log(
-                f"timer 执行完成: rule={rule.id}, trigger={trigger_id}, "
-                f"next={advanced.isoformat() if advanced else 'None'}",
-                level="DEBUG",
-            )
+                    for rule in cfg.rules
+                    if rule.enabled
+                    for i, trigger in enumerate(rule.triggers)
+                    if trigger.type == "timer"
+                )
+                self.on_schedule(min((t for t in pending if t), default=None))
+            await asyncio.sleep(self._tick_seconds)
 
     async def on_message(self, client, message: Message):
         _ = client
-        self._dispatch_message(message, event_type="message")
+        await self._handle_message_event(message, event_type="message")
 
     async def on_edited_message(self, client, message: Message):
         _ = client
-        self._dispatch_message(message, event_type="edited_message")
-
-    def _dispatch_message(self, message: Message, event_type: str) -> None:
-        """把规则链放进独立 task，不要在 pyrogram 的调度协程里内联 await。
-
-        pyrogram 的 ``Dispatcher.handler_worker`` 在**唯一一个** worker 协程里
-        ``await handler.callback(...)``，因此任何 handler 的耗时都会阻塞整个账号
-        的更新流 —— 一条 ``delay: 300`` 的规则会让所有群的所有消息停摆 5 分钟
-        （``forward`` / ``ai_reply`` 等耗时 handler 同理）。
-
-        抽出去之后同一条规则的多次触发由 ``_rule_lock`` 串行，顺序仍然稳定，
-        但不再互相阻塞 pyrogram。
-        """
-        task = asyncio.ensure_future(
-            self._handle_message_event(message, event_type=event_type)
-        )
-        self._dispatch_tasks.add(task)
-        task.add_done_callback(self._dispatch_tasks.discard)
-        task.add_done_callback(self._on_dispatch_done)
-
-    def _on_dispatch_done(self, task: "asyncio.Task") -> None:
-        """记录后台任务异常退出（startup/timer/消息规则链共用）。
-
-        这些 task 脱离了各自的调度协程，没人主动取异常的话，只会以
-        "Task exception was never retrieved" 的形式在 GC 时冒出来，既进不了
-        日志文件也抓不到 —— 等于故障被静默吞掉。
-        """
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None:
-            self.log(f"后台任务异常退出: {exc}", level="ERROR")
-            logger.exception("后台任务异常退出", exc_info=exc)
-
-    async def _cancel_dispatch_tasks(self) -> None:
-        """退出时收掉仍在跑的规则链，避免 client 关闭后 handler 才发消息。"""
-        tasks = [t for t in self._dispatch_tasks if not t.done()]
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await self._handle_message_event(message, event_type="edited_message")
 
     async def _handle_message_event(self, message: Message, event_type: str) -> None:
-        cfg = self.config
-        for rule in cfg.rules:
-            if not rule.enabled:
-                continue
-            matched: List[str] = []
-            for index, trigger in self._iter_triggers(rule, MESSAGE_TRIGGER_TYPE):
-                if not self._match_message_trigger(trigger, message):
-                    continue
-                if rule.filters and not self._match_filter(rule.filters, message):
-                    continue
-                matched.append(self._trigger_id(rule, trigger, index))
-            if not matched:
-                continue
-            if len(matched) > 1:
-                self.log(
-                    f"{event_type}规则 {rule.id} 有多个 trigger 同时命中，"
-                    f"按第一条执行: {matched}",
-                    level="DEBUG",
-                )
-            trigger_id = matched[0]
+        # 消息/编辑消息统一走“触发器匹配 -> 过滤器匹配 -> handler链”三段式流程。
+        self._cache_message(message)
+        for rule, trigger_id in self.matching_triggers(self.config, message):
             self.log(
                 f"{event_type}命中规则: rule={rule.id}, trigger={trigger_id}, chat={message.chat.id}",
                 level="DEBUG",
@@ -476,18 +329,63 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             )
             await self._run_rule(rule, event)
 
-    def _trigger_id(self, rule: RuleConfig, trigger: TriggerConfig, index: int) -> str:
+    @classmethod
+    def matching_triggers(
+        cls, cfg: AutomationConfig, message: Message
+    ) -> Iterable[tuple[RuleConfig, str]]:
+        """供实际处理和控制台模拟共用，不创建客户端、不执行动作。"""
+        for rule in cfg.rules:
+            if not rule.enabled:
+                continue
+            for index, trigger in enumerate(rule.triggers):
+                if trigger.type != "message":
+                    continue
+                if not cls._match_message_trigger(trigger, message):
+                    continue
+                if rule.filters and not cls._match_filter(rule.filters, message):
+                    continue
+                yield rule, cls.trigger_id(rule, trigger, index)
+
+    def _cache_message(self, message: Message) -> None:
+        message_id = message.id
+        chat_id = message.chat and message.chat.id
+        if chat_id is None:
+            return
+        cache = self._message_cache[chat_id]
+        cache[message_id] = message
+        cache.move_to_end(message_id)
+        while len(cache) > self._message_cache_limit:
+            cache.popitem(last=False)
+        self.log(
+            f"消息已缓存: chat={chat_id}, message_id={message_id}, cached={len(cache)}",
+            level="DEBUG",
+        )
+
+    def get_cached_messages(
+        self, chat_id: int, limit: Optional[int] = None
+    ) -> List[Message]:
+        cache = self._message_cache.get(chat_id)
+        if not cache:
+            return []
+        messages = list(cache.values())
+        if limit is None or limit <= 0:
+            return messages
+        return messages[-limit:]
+
+    @staticmethod
+    def trigger_id(rule: RuleConfig, trigger: TriggerConfig, index: int) -> str:
         return trigger.id or f"{rule.id}:{index}"
 
     def _compute_next_run(
         self, trigger: TimerTriggerConfig, now: datetime
     ) -> Optional[datetime]:
+        # timer 支持 cron 或固定间隔，二选一。
         trigger_params = trigger.params
         if trigger_params.cron:
             try:
                 it = croniter(trigger_params.cron, start_time=now)
                 next_dt: datetime = it.next(ret_type=datetime)
-            except CroniterError:
+            except CroniterBadCronError:
                 self.log(f"cron表达式无效: {trigger_params.cron}", level="WARNING")
                 return None
         elif trigger_params.interval_seconds:
@@ -504,30 +402,18 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         )
         return next_dt
 
-    def _match_refs(
-        self,
-        message: Message,
-        chat_id: Optional[Union[int, str]],
-        chat_ids: Optional[List[Union[int, str]]],
-        from_user_ids: Iterable[Union[int, str]],
-        ignore_case: bool,
-    ) -> bool:
-        if (chat_id or chat_ids) and not self._match_chat(
-            message, chat_id, chat_ids, ignore_case=ignore_case
-        ):
-            return False
-        return not from_user_ids or self._match_user(message, from_user_ids)
-
+    @classmethod
     def _match_message_trigger(
-        self, trigger: MessageTriggerConfig, message: Message
+        cls, trigger: MessageTriggerConfig, message: Message
     ) -> bool:
         trigger_params = trigger.params
-        if not self._match_refs(
-            message,
-            trigger_params.chat_id,
-            trigger_params.chat_ids,
-            trigger_params.from_user_ids,
-            trigger_params.ignore_case,
+        if trigger_params.chat_id or trigger_params.chat_ids:
+            if not cls._match_chat(
+                message, trigger_params.chat_id, trigger_params.chat_ids
+            ):
+                return False
+        if not match_sender(
+            message, trigger_params.from_user_ids, trigger_params.ignore_sender_chat
         ):
             return False
         if trigger_params.reply_to_me:
@@ -544,13 +430,13 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 return False
         return True
 
-    def _match_filter(self, filter_cfg: FilterConfig, message: Message) -> bool:
-        if not self._match_refs(
-            message,
-            filter_cfg.chat_id,
-            filter_cfg.chat_ids,
-            filter_cfg.from_user_ids,
-            filter_cfg.ignore_case,
+    @classmethod
+    def _match_filter(cls, filter_cfg: FilterConfig, message: Message) -> bool:
+        if filter_cfg.chat_id or filter_cfg.chat_ids:
+            if not cls._match_chat(message, filter_cfg.chat_id, filter_cfg.chat_ids):
+                return False
+        if not match_sender(
+            message, filter_cfg.from_user_ids, filter_cfg.ignore_sender_chat
         ):
             return False
         text = message.text or message.caption or ""
@@ -570,43 +456,14 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             return value in text
         if rule == "regex":
             flags = 0 if not filter_cfg.ignore_case else re.IGNORECASE
-            try:
-                return safe_regex_search(value, text, flags=flags) is not None
-            except ValueError as exc:
-                self.log(f"filters.text_rule: {exc}", level="WARNING")
-                return False
+            return re.search(value, text, flags=flags) is not None
         return False
 
-    def _match_user(
-        self, message: Message, from_user_ids: Iterable[Union[int, str]]
-    ) -> bool:
-        if not message.from_user:
-            return False
-        normalized = {self._normalize_user_id(item) for item in from_user_ids}
-        user_id = message.from_user.id
-        username = message.from_user.username
-        if user_id in normalized:
-            return True
-        if username and username.lower().strip("@") in normalized:
-            return True
-        if "me" in normalized and message.from_user.is_self:
-            return True
-        return False
-
-    def _normalize_user_id(self, value: Union[int, str]) -> Union[int, str]:
-        if isinstance(value, str):
-            if value in {"me", "self"}:
-                return "me"
-            text = value.lower().strip("@")
-            return normalize_chat_ref(text)
-        return value
-
+    @staticmethod
     def _match_chat(
-        self,
         message: Message,
         chat_id: Optional[Union[int, str]],
         chat_ids: Optional[List[Union[int, str]]],
-        ignore_case: bool = True,
     ) -> bool:
         if chat_ids is None:
             chat_ids = []
@@ -615,26 +472,18 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
         if not chat_ids:
             return True
         for target in chat_ids:
-            target = normalize_chat_ref(target)
             if isinstance(target, int) and message.chat.id == target:
                 return True
             if isinstance(target, str):
                 target_norm = target.strip("@")
-                username = (message.chat.username or "").strip("@")
-                if ignore_case:
-                    if username.lower() == target_norm.lower():
-                        return True
-                elif username == target_norm:
+                if message.chat.username == target_norm:
                     return True
         return False
 
     async def _run_rule(self, rule: RuleConfig, event: Event) -> None:
-        async with self._rule_lock(rule.id):
-            await self._run_rule_locked(rule, event)
-
-    async def _run_rule_locked(self, rule: RuleConfig, event: Event) -> None:
+        # 规则级变量 = 配置初始变量 + 持久化状态变量（后者覆盖前者）。
         ctx_vars = {**rule.vars, **self.state.get_rule_vars(rule.id)}
-        self.log(
+        self.log_progress(
             f"开始执行规则: rule={rule.id}, trigger={event.trigger_id}, type={event.type}",
             level="DEBUG",
         )
@@ -646,40 +495,41 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
             worker=self,
             workdir=self.workdir,
         )
-        try:
-            for handler_cfg in rule.handlers:
-                handler = get_handler(handler_cfg.handler)
-                if not handler:
-                    self.log(f"未找到handler: {handler_cfg.handler}", level="WARNING")
-                    break
-                try:
-                    self.log(
-                        f"执行 handler: rule={rule.id}, handler={handler_cfg.handler}",
-                        level="DEBUG",
-                    )
-                    result = await handler(event, ctx, handler_cfg.params)
-                    self.log(
-                        f"handler 结果: rule={rule.id}, handler={handler_cfg.handler}, result={result}",
-                        level="DEBUG",
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    self.log(
-                        f"handler执行失败: {handler_cfg.handler} ({exc})", level="ERROR"
-                    )
-                    break
-                if isinstance(result, str) and result in {"stop", "defer"}:
-                    break
-        finally:
-            persisted_vars = (
-                ctx.persist_vars if ctx.persist_vars is not None else ctx.vars
-            )
+        outcome = "completed"
+        for handler_cfg in rule.handlers_for(event.type):
+            handler = get_handler(handler_cfg.handler)
+            if not handler:
+                outcome = "failed"
+                self.log_progress(
+                    f"未找到 handler: {handler_cfg.handler}", level="WARNING"
+                )
+                break
             try:
-                self.state.set_rule_vars(rule.id, persisted_vars)
-                self.state.save()
-            except Exception:  # noqa: BLE001
-                self.log("规则变量持久化失败", level="ERROR")
-                logger.exception("规则变量持久化失败: rule=%s", rule.id)
-            self.log(
-                f"规则执行结束并持久化变量: rule={rule.id}, keys={list(persisted_vars.keys())}",
-                level="DEBUG",
-            )
+                self.log_progress(
+                    f"执行 handler: rule={rule.id}, handler={handler_cfg.handler}",
+                    level="DEBUG",
+                )
+                result = await handler(event, ctx, handler_cfg.params or {})
+                self.log(
+                    f"handler 结果: rule={rule.id}, handler={handler_cfg.handler}, result={result}",
+                    level="DEBUG",
+                )
+            except Exception as exc:  # noqa: BLE001
+                outcome = "failed"
+                self.log_progress(
+                    f"规则 {rule.id} 的 handler {handler_cfg.handler} 执行失败",
+                    level="ERROR",
+                    diagnostic=f"handler执行失败: {handler_cfg.handler} ({exc})",
+                )
+                break
+            if result in {"stop", "defer"}:
+                outcome = result
+                break
+        self.log_progress(f"规则 {rule.id} 执行结束 · {outcome}", level="DEBUG")
+        self.state.record_run(rule.id, event.trigger_id, event.now, outcome)
+        self.state.set_rule_vars(rule.id, ctx.vars)
+        self.state.save()
+        self.log(
+            f"规则执行结束并持久化变量: rule={rule.id}, keys={list(ctx.vars.keys())}",
+            level="DEBUG",
+        )

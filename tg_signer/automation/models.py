@@ -4,10 +4,11 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional
 
 from pyrogram.types import Message
 
+from tg_signer.config import ChatId, TimerTriggerParams, normalize_chat_username
 from tg_signer.utils import write_json_atomic
 
 if TYPE_CHECKING:
@@ -41,10 +42,26 @@ class AutomationContext:
     logger: logging.Logger
     worker: "UserAutomation"
     workdir: Path
-    persist_vars: Optional[Dict[str, Any]] = None
 
     def log(self, msg: str, level: str = "INFO") -> None:
-        self.logger.log(getattr(logging, level.upper(), logging.INFO), msg)
+        normalized_level = level.upper()
+        if normalized_level == "ERROR":
+            self.logger.error(msg)
+        elif normalized_level == "WARNING":
+            self.logger.warning(msg)
+        elif normalized_level == "CRITICAL":
+            self.logger.critical(msg)
+        elif normalized_level == "DEBUG":
+            self.logger.debug(msg)
+        else:
+            self.logger.info(msg)
+
+
+def _chat_keys(chat_ids: Iterable[ChatId | None]) -> set[ChatId | None]:
+    return {
+        normalize_chat_username(chat) if isinstance(chat, str) else chat
+        for chat in chat_ids
+    }
 
 
 class RuleStateStore:
@@ -56,6 +73,24 @@ class RuleStateStore:
         self._data: Dict[str, Any] = {"rules": {}}
         self._dirty = False
         self.load()
+
+    @property
+    def user_id(self) -> int | None:
+        return self._data.get("user_id")
+
+    @classmethod
+    def for_user(
+        cls, directory: Path, user_id: int, logger: logging.Logger
+    ) -> "RuleStateStore":
+        # 原有单账户沿用 state.json。登录后再读一次，避免并发启动时都认领旧状态。
+        own_file = directory / f"state.{user_id}.json"
+        store = cls(own_file if own_file.exists() else directory / "state.json", logger)
+        if store.user_id not in (None, user_id):
+            store = cls(own_file, logger)
+        if store.user_id is None:
+            store._data["user_id"] = user_id
+            store.save(force=True)
+        return store
 
     def load(self) -> None:
         if not self.path.is_file():
@@ -101,12 +136,6 @@ class RuleStateStore:
 
     @staticmethod
     def _validate_shape(data: Any) -> None:
-        """校验状态文件形状，非法时抛 ``ValueError``。
-
-        形状错误必须在 load 阶段拦住:此前只捕获 JSON 解码错误,``[]`` / ``null``
-        / ``{"rules": null}`` 这类文件会让 ``_rule_bucket`` 在**每个**自动化子命令
-        上抛 AttributeError/TypeError。
-        """
         if not isinstance(data, dict):
             raise ValueError(f"状态文件根节点必须是对象,实际为 {type(data).__name__}")
         rules = data.get("rules", {})
@@ -126,26 +155,9 @@ class RuleStateStore:
                     raise ValueError(
                         f"状态文件 rules.{rule_id}.triggers.{trigger_id} 必须是对象"
                     )
-                for leaf in ("next_run_at", "last_run_at"):
-                    value = state.get(leaf)
-                    if value is not None and not isinstance(value, str):
-                        raise ValueError(
-                            f"状态文件 rules.{rule_id}.triggers.{trigger_id}."
-                            f"{leaf} 必须是字符串或 null,实际为 "
-                            f"{type(value).__name__}"
-                        )
 
     @staticmethod
     def _json_default(value: Any) -> Any:
-        """把状态里出现的非 JSON 原生类型降级成可序列化的值。
-
-        ``rule.vars`` 是 ``Dict[str, Any]``，而 ``yaml.safe_load`` 会把
-        ``2024-06-01`` 解析成真正的 ``datetime``。这类值直接交给 ``json.dump``
-        会抛 ``TypeError: Object of type datetime is not JSON serializable``,
-        异常从 ``_run_rule`` 逃出去后 timer 的 next_run_at 不会被推进 ——
-        于是一条 ``interval_seconds: 3600`` 的规则会在每个 tick 重新触发,
-        实测 0.2 秒内重复发 12 条消息。这里统一降级而不是让整条规则链崩掉。
-        """
         if isinstance(value, datetime):
             return value.isoformat()
         if isinstance(value, (set, frozenset, tuple)):
@@ -153,6 +165,7 @@ class RuleStateStore:
         return str(value)
 
     def save(self, force: bool = False) -> None:
+        # 无变更时跳过落盘，减少频繁 IO。
         if not self._dirty and not force:
             self.logger.debug("状态未变化，跳过写入: %s", self.path)
             return
@@ -169,6 +182,7 @@ class RuleStateStore:
         self.logger.debug("状态文件写入完成: %s", self.path)
 
     def _rule_bucket(self, rule_id: str) -> Dict[str, Any]:
+        # 结构：rules.<rule_id>.{vars,triggers}
         rules = self._data.setdefault("rules", {})
         return rules.setdefault(rule_id, {"vars": {}, "triggers": {}})
 
@@ -192,8 +206,28 @@ class RuleStateStore:
             return None
         try:
             return datetime.fromisoformat(raw)
-        except (TypeError, ValueError):
+        except ValueError:
             return None
+
+    def sync_schedule(
+        self,
+        rule_id: str,
+        trigger_id: str,
+        params: TimerTriggerParams,
+        chat_ids: list[ChatId] | None = None,
+    ) -> None:
+        """只在定时参数或发送目标变化时清除旧排期。"""
+        state = self.get_trigger_state(rule_id, trigger_id)
+        timing = [params.cron, params.interval_seconds, params.random_seconds]
+        targets = _chat_keys(chat_ids or [params.chat_id])
+        previous = state.get("schedule")
+        # 旧版只保存前三项。首次补记目标时，时间参数未变就沿用原排期。
+        if previous is not None and previous != timing:
+            if previous[:3] == timing and _chat_keys(previous[3:]) == targets:
+                return
+            state.pop("next_run_at", None)
+        state["schedule"] = [*timing, *sorted(targets, key=str)]
+        self._dirty = True
 
     def set_trigger_next_run(
         self, rule_id: str, trigger_id: str, dt: Optional[datetime]
@@ -208,3 +242,11 @@ class RuleStateStore:
         state = self.get_trigger_state(rule_id, trigger_id)
         state["last_run_at"] = dt.isoformat() if dt else None
         self._dirty = True
+
+    def record_run(
+        self, rule_id: str, trigger_id: str, now: datetime, outcome: str
+    ) -> None:
+        self.set_trigger_last_run(rule_id, trigger_id, now)
+        state = self.get_trigger_state(rule_id, trigger_id)
+        state["outcome"] = outcome
+        state["count"] = state.get("count", 0) + 1

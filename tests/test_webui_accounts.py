@@ -105,6 +105,7 @@ async def test_fetch_dialogs_returns_live_dialogs_without_writing_cache(
             "id": -1001,
             "title": "测试频道",
             "type": "channel",
+            "is_forum": False,
             "username": "test_channel",
             "first_name": None,
             "last_name": None,

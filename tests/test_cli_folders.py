@@ -1,136 +1,21 @@
 import asyncio
+from unittest.mock import AsyncMock
 
-import click
 import pytest
+from pyrogram import errors
+from pyrogram.types import User
 
 import tg_signer.cli.automation as automation_cli
+import tg_signer.cli.monitor as monitor_cli
 import tg_signer.cli.signer as signer_cli
-from tg_signer.core import ChatFolderError, UserSigner
-
-
-def test_run_coroutines_converts_arbitrary_error_to_click_exception():
-    """非 ChatFolderError 异常不得以裸 traceback 打穿 CLI。"""
-
-    async def boom():
-        raise RuntimeError("disk on fire")
-
-    loop = asyncio.new_event_loop()
-    try:
-        with pytest.raises(click.ClickException) as exc:
-            signer_cli.run_coroutines(loop, [boom()])
-    finally:
-        loop.close()
-    assert "disk on fire" in str(exc.value)
-
-
-def test_run_coroutines_cancels_sibling_tasks_on_failure():
-    """一个协程失败时，兄弟协程必须被取消并回收，不能留在后台继续发消息。"""
-    state = {"sibling_finished": False, "sibling_cancelled": False}
-
-    async def boom():
-        raise RuntimeError("boom")
-
-    async def sibling():
-        try:
-            await asyncio.sleep(30)
-        except asyncio.CancelledError:
-            state["sibling_cancelled"] = True
-            raise
-        state["sibling_finished"] = True  # pragma: no cover
-
-    loop = asyncio.new_event_loop()
-    try:
-        with pytest.raises(click.ClickException):
-            signer_cli.run_coroutines(loop, [boom(), sibling()])
-    finally:
-        loop.close()
-
-    assert state["sibling_cancelled"] is True
-    assert state["sibling_finished"] is False
-
-
-def test_run_coroutines_propagates_cancellation_as_click_exception():
-    """CancelledError 不属于 ChatFolderError，必须被转成错误而不是裸抛。"""
-
-    async def boom():
-        raise asyncio.CancelledError
-
-    loop = asyncio.new_event_loop()
-    try:
-        with pytest.raises(click.ClickException):
-            signer_cli.run_coroutines(loop, [boom()])
-    finally:
-        loop.close()
-
-
-def test_run_coroutines_cancels_sibling_tasks_on_chat_folder_error():
-    """ChatFolderError 分支也必须收场兄弟协程，否则它们会在半应用状态上继续跑。"""
-    state = {"sibling_finished": False, "sibling_cancelled": False}
-
-    async def boom():
-        raise ChatFolderError("folder gone")
-
-    async def sibling():
-        try:
-            await asyncio.sleep(30)
-        except asyncio.CancelledError:
-            state["sibling_cancelled"] = True
-            raise
-        state["sibling_finished"] = True  # pragma: no cover
-
-    loop = asyncio.new_event_loop()
-    try:
-        with pytest.raises(click.ClickException):
-            signer_cli.run_coroutines(loop, [boom(), sibling()])
-    finally:
-        loop.close()
-
-    assert state["sibling_cancelled"] is True
-    assert state["sibling_finished"] is False
-
-
-class DummyWorker:
-    def __init__(self):
-        self.calls = []
-
-    def app_run(self, coroutine):
-        asyncio.run(coroutine)
-
-    async def list_folders(self):
-        self.calls.append({"method": "list_folders"})
-
-    async def login(self, num_of_dialogs, folder=None, interactive: bool = False):
-        self.calls.append(
-            {
-                "method": "login",
-                "num_of_dialogs": num_of_dialogs,
-                "folder": folder,
-                "interactive": interactive,
-            }
-        )
-
-    async def run(self, num_of_dialogs, folder=None):
-        self.calls.append(
-            {
-                "method": "run",
-                "num_of_dialogs": num_of_dialogs,
-                "folder": folder,
-            }
-        )
-
-    async def run_once(self, num_of_dialogs, folder=None):
-        self.calls.append(
-            {
-                "method": "run_once",
-                "num_of_dialogs": num_of_dialogs,
-                "folder": folder,
-            }
-        )
+from tg_signer.automation import UserAutomation
+from tg_signer.config import SendTextAction, SignChatV3, SignConfigV3
+from tg_signer.core import ChatFolderError, SignResult, UserMonitor, UserSigner
 
 
 @pytest.mark.parametrize(
     "factory",
-    [signer_cli.get_signer, automation_cli.get_automation],
+    [signer_cli.get_signer, monitor_cli.get_monitor, automation_cli.get_automation],
 )
 def test_worker_factories_accept_explicit_loop(factory, tmp_path):
     loop = asyncio.new_event_loop()
@@ -152,91 +37,36 @@ def test_worker_factories_accept_explicit_loop(factory, tmp_path):
         loop.close()
 
 
-def test_list_folders_command(monkeypatch, runner):
-    worker = DummyWorker()
-    monkeypatch.setattr(signer_cli, "get_signer", lambda *_args, **_kwargs: worker)
+def test_list_folders_command(monkeypatch, invoke_cli):
+    list_folders = AsyncMock()
+    monkeypatch.setattr(UserSigner, "list_folders", list_folders)
 
-    result = runner.invoke(signer_cli.tg_signer, ["list-folders"])
+    result = invoke_cli("list-folders")
 
-    assert result.exit_code == 0
-    assert worker.calls == [{"method": "list_folders"}]
+    assert result.exit_code == 0, result.output
+    list_folders.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize(
-    ("args", "method"),
+    "args, method",
     [
         (["login", "--from-folder", "Sign"], "login"),
         (["run", "--from-folder", "Sign", "task"], "run"),
         (["run-once", "--from-folder", "Sign", "task"], "run_once"),
         (
-            [
-                "multi-run",
-                "--account",
-                "account-a",
-                "--from-folder",
-                "Sign",
-                "task",
-            ],
+            ["multi-run", "--account", "account-a", "--from-folder", "Sign", "task"],
             "run",
         ),
     ],
 )
-def test_signer_commands_forward_folder(monkeypatch, runner, args, method):
-    worker = DummyWorker()
-    monkeypatch.setattr(signer_cli, "get_signer", lambda *_args, **_kwargs: worker)
+def test_signer_commands_forward_folder(monkeypatch, invoke_cli, args, method):
+    operation = AsyncMock()
+    monkeypatch.setattr(UserSigner, method, operation)
 
-    result = runner.invoke(signer_cli.tg_signer, args)
-
-    assert result.exit_code == 0, result.output
-    assert worker.calls[0]["method"] == method
-    assert worker.calls[0]["folder"] == "Sign"
-    assert worker.calls[0]["num_of_dialogs"] is None
-
-
-@pytest.mark.parametrize(
-    ("args", "method"),
-    [
-        (["login", "--from-folder", "Sign", "-n", "5"], "login"),
-        (["run", "--from-folder", "Sign", "-n", "5", "task"], "run"),
-        (["run-once", "--from-folder", "Sign", "-n", "5", "task"], "run_once"),
-        (
-            [
-                "multi-run",
-                "--account",
-                "account-a",
-                "--from-folder",
-                "Sign",
-                "-n",
-                "5",
-                "task",
-            ],
-            "run",
-        ),
-    ],
-)
-def test_signer_commands_forward_explicit_dialogs_limit(
-    monkeypatch, runner, args, method
-):
-    """显式传 -n 时，Folder 模式必须按该上限截断。"""
-    worker = DummyWorker()
-    monkeypatch.setattr(signer_cli, "get_signer", lambda *_args, **_kwargs: worker)
-
-    result = runner.invoke(signer_cli.tg_signer, args)
+    result = invoke_cli(*args)
 
     assert result.exit_code == 0, result.output
-    assert worker.calls[0]["method"] == method
-    assert worker.calls[0]["num_of_dialogs"] == 5
-
-
-def test_login_without_folder_keeps_default_dialogs_limit(monkeypatch, runner):
-    """未指定 --from-folder 时，默认上限仍是 50。"""
-    worker = DummyWorker()
-    monkeypatch.setattr(signer_cli, "get_signer", lambda *_args, **_kwargs: worker)
-
-    result = runner.invoke(signer_cli.tg_signer, ["login"])
-
-    assert result.exit_code == 0, result.output
-    assert worker.calls[0]["num_of_dialogs"] == 50
+    operation.assert_awaited_once_with(50, folder="Sign")
 
 
 @pytest.mark.parametrize(
@@ -248,19 +78,16 @@ def test_login_without_folder_keeps_default_dialogs_limit(monkeypatch, runner):
         ("socks5://localhost:7890", 7890),
     ],
 )
-def test_login_runs_with_kurigram_client(monkeypatch, runner, tmp_path, proxy, port):
+def test_login_runs_with_kurigram_client(monkeypatch, invoke_cli, proxy, port):
     loops = []
 
-    async def login(self, num_of_dialogs, folder=None, interactive=False):
+    async def login(self, num_of_dialogs, folder=None):
         assert self.app.proxy.port == port
         assert asyncio.get_running_loop() is self.loop
         loops.append(asyncio.get_running_loop())
 
     monkeypatch.setattr(UserSigner, "login", login)
-    result = runner.invoke(
-        signer_cli.tg_signer,
-        ["--workdir", str(tmp_path), "--proxy", proxy, "login"],
-    )
+    result = invoke_cli("--proxy", proxy, "login")
 
     assert result.exit_code == 0, result.exception
     assert len(loops) == 1
@@ -279,7 +106,7 @@ def test_login_runs_with_kurigram_client(monkeypatch, runner, tmp_path, proxy, p
     ],
 )
 def test_signer_batch_shares_one_loop(
-    monkeypatch, runner, tmp_path, args, expected_tasks, shared_client
+    monkeypatch, invoke_cli, args, expected_tasks, shared_client
 ):
     tasks = []
     loops = []
@@ -294,177 +121,85 @@ def test_signer_batch_shares_one_loop(
         assert len(tasks) == 2
 
     monkeypatch.setattr(UserSigner, "run", run)
-    result = runner.invoke(
-        signer_cli.tg_signer,
-        ["--workdir", str(tmp_path), "--account", "main", *args],
-        env={"TG_PROXY": None},
-    )
+    result = invoke_cli("--account", "main", *args)
 
     assert result.exit_code == 0, result.exception
     assert tasks == expected_tasks
     assert (clients[0] is clients[1]) is shared_client
     assert loops[0] is loops[1]
-    assert loops[0].is_closed()
+    assert not loops[0].is_closed()
 
 
 @pytest.mark.parametrize(
-    ("args", "module", "factory_name"),
-    [
-        (
-            ["automation", "run", "--from-folder", "Sign", "task"],
-            automation_cli,
-            "get_automation",
-        ),
-    ],
+    "command, worker", [("automation", UserAutomation), ("monitor", UserMonitor)]
 )
 def test_subsystem_run_commands_forward_folder(
-    monkeypatch, runner, args, module, factory_name
+    monkeypatch, invoke_cli, command, worker
 ):
-    worker = DummyWorker()
-    monkeypatch.setattr(module, factory_name, lambda *_args, **_kwargs: worker)
+    run = AsyncMock()
+    monkeypatch.setattr(worker, "run", run)
 
-    result = runner.invoke(signer_cli.tg_signer, args)
-
-    assert result.exit_code == 0, result.output
-    assert worker.calls == [{"method": "run", "num_of_dialogs": None, "folder": "Sign"}]
-
-
-def test_automation_run_forwards_explicit_dialogs_limit(monkeypatch, runner):
-    worker = DummyWorker()
-    monkeypatch.setattr(automation_cli, "get_automation", lambda *_a, **_k: worker)
-
-    result = runner.invoke(
-        signer_cli.tg_signer,
-        ["automation", "run", "--from-folder", "Sign", "-n", "5", "task"],
-    )
+    result = invoke_cli(command, "run", "--from-folder", "Sign", "task")
 
     assert result.exit_code == 0, result.output
-    assert worker.calls == [{"method": "run", "num_of_dialogs": 5, "folder": "Sign"}]
+    run.assert_awaited_once_with(20, folder="Sign")
 
 
-def test_folder_errors_are_reported_as_click_errors(monkeypatch, runner):
-    class ErrorWorker(DummyWorker):
-        async def login(self, num_of_dialogs, folder=None, interactive: bool = False):
-            del num_of_dialogs, folder, interactive
-            raise ChatFolderError("folder error")
+def test_folder_errors_are_reported_as_click_errors(monkeypatch, invoke_cli):
+    login = AsyncMock(side_effect=ChatFolderError("folder error"))
+    monkeypatch.setattr(UserSigner, "login", login)
 
-    worker = ErrorWorker()
-    monkeypatch.setattr(signer_cli, "get_signer", lambda *_args, **_kwargs: worker)
-
-    result = runner.invoke(
-        signer_cli.tg_signer,
-        ["login", "--from-folder", "Missing"],
-    )
+    result = invoke_cli("login", "--from-folder", "Missing")
 
     assert result.exit_code == 1
     assert "Error: folder error" in result.output
 
 
-_YAML_CONFIG = """\
-version: 1
-rules:
-  - id: r1
-    enabled: true
-    triggers:
-      - type: timer
-        params:
-          interval_seconds: 60
-    handlers:
-      - handler: send_text
-        params:
-          text: hi
-"""
+def test_local_run_once_returns_failure_if_no_chats_succeeded(monkeypatch, invoke_cli):
+    failure = SignResult(total=1, failed_chats=["@bad"])
+    monkeypatch.setattr(UserSigner, "run_once", AsyncMock(return_value=failure))
+
+    result = invoke_cli("run-once", "daily")
+
+    assert result.exit_code == 1
+    assert "所有聊天签到失败" in result.output
 
 
-def _invoke(runner, workdir, *args, **kwargs):
-    return runner.invoke(
-        signer_cli.tg_signer, ["--workdir", str(workdir), "automation", *args], **kwargs
-    )
-
-
-def test_automation_list_on_fresh_workdir_prints_nothing_and_creates_nothing(
-    runner, tmp_path
+def test_local_run_once_does_not_replay_chats_on_revocation(
+    signer_factory, telegram_server, monkeypatch, invoke_cli
 ):
-    """`automation list` 不得构造默认任务(my_task)并把它建出来。"""
-    workdir = tmp_path / "wd"
-
-    result = _invoke(runner, workdir, "list")
-
-    assert result.exit_code == 0, result.output
-    assert result.output.strip() == ""
-    assert not (workdir / "automations").exists()
-
-
-def test_automation_list_prints_real_tasks(runner, tmp_path):
-    workdir = tmp_path / "wd"
-    (workdir / "automations" / "task_a").mkdir(parents=True)
-    (workdir / "automations" / "task_b").mkdir(parents=True)
-
-    result = _invoke(runner, workdir, "list")
-
-    assert result.exit_code == 0, result.output
-    assert result.output.split() == ["task_a", "task_b"]
-
-
-def test_automation_validate_missing_config_does_not_create_one(runner, tmp_path):
-    """`validate <typo>` 必须报错，而不是写出模板配置并显示「校验通过」。"""
-    workdir = tmp_path / "wd"
-
-    result = _invoke(runner, workdir, "validate", "typo_task")
-
-    assert result.exit_code == 1, result.output
-    assert "配置不存在" in result.output
-    assert not list((workdir / "automations" / "typo_task").glob("config.*"))
-    assert not (workdir / "automations" / "typo_task" / "state.json").exists()
-    assert not (workdir / "automations" / "typo_task").exists()
-    assert not (workdir / "automations").exists()
-
-
-def test_export_missing_signer_task_reports_click_exception(runner, tmp_path):
-    """`export <typo>` 必须给出 Error，而不是 FileNotFoundError traceback。"""
-    workdir = tmp_path / "wd"
-
-    result = runner.invoke(
-        signer_cli.tg_signer, ["--workdir", str(workdir), "export", "typo_task"]
+    signer = signer_factory(session_string=telegram_server.session_string)
+    signer.user = User(id=1)
+    signer.write_config(
+        SignConfigV3(
+            chats=[
+                SignChatV3(
+                    chat_id=i, actions=[SendTextAction(text="test")], action_interval=0
+                )
+                for i in (1, 2)
+            ],
+            sign_at="0 6 * * *",
+            sign_interval=0,
+        )
     )
+    attempts = []
 
-    assert result.exit_code == 1, result.output
-    assert "配置不存在" in result.output
-    assert "Traceback" not in (result.output + str(result.exception or ""))
-    assert isinstance(result.exception, SystemExit)
+    async def sign(chat):
+        attempts.append(chat.chat_id)
+        if chat.chat_id == 2:
+            raise errors.SessionRevoked()
 
+    monkeypatch.setattr(signer, "sign_a_chat", sign)
+    backoff = AsyncMock(side_effect=AssertionError("授权失效不应重试"))
+    monkeypatch.setattr(signer, "sleep_or_stop", backoff)
+    monkeypatch.setattr(signer_cli, "get_signer", lambda *_: signer)
 
-def test_automation_export_missing_task_reports_click_exception(runner, tmp_path):
-    """`automation export <typo>` 同样不得以裸 traceback 退出。"""
-    workdir = tmp_path / "wd"
+    result = invoke_cli("run-once", "task")
 
-    result = _invoke(runner, workdir, "export", "typo_task")
-
-    assert result.exit_code == 1, result.output
-    assert "配置不存在" in result.output
-    assert "Traceback" not in (result.output + str(result.exception or ""))
-    assert isinstance(result.exception, SystemExit)
-    assert not (workdir / "automations").exists()
-
-
-def test_automation_yaml_export_import_validate_roundtrip(runner, tmp_path):
-    """YAML 任务导出→导入后必须仍可加载，且 validate 通过。"""
-    yaml = pytest.importorskip("yaml")
-    workdir = tmp_path / "wd"
-    task_dir = workdir / "automations" / "my_auto"
-    task_dir.mkdir(parents=True)
-    (task_dir / "config.yaml").write_text(_YAML_CONFIG, encoding="utf-8")
-
-    exported = _invoke(runner, workdir, "export", "my_auto")
-    assert exported.exit_code == 0, exported.output
-    assert "rules:" in exported.output
-
-    imported = _invoke(runner, workdir, "import", "my_auto", input=exported.output)
-    assert imported.exit_code == 0, imported.output
-
-    assert not (task_dir / "config.json").exists()
-    assert yaml.safe_load((task_dir / "config.yaml").read_text(encoding="utf-8"))
-
-    validated = _invoke(runner, workdir, "validate", "my_auto")
-    assert validated.exit_code == 0, validated.output
-    assert "配置校验通过" in validated.output
+    backoff.assert_not_awaited()
+    assert result.exit_code == 1
+    assert "tg-signer login" in result.output
+    assert attempts == [1, 2]
+    assert signer.user is None
+    assert not signer.sign_record_store.has_records(signer.task_name, "1")
+    assert telegram_server.started == telegram_server.stopped

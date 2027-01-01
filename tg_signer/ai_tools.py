@@ -1,22 +1,36 @@
 import base64
 import json
-import logging
 import os
 import pathlib
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Union
 
 import json_repair
 from pydantic import TypeAdapter
-from typing_extensions import Required, TypedDict
+from typing_extensions import Optional, Required, TypedDict
 
 if TYPE_CHECKING:
-    from openai import AsyncOpenAI
+    from openai import AsyncOpenAI  # 在性能弱的机器上导入openai包实在有些慢
 
-from tg_signer.utils import UserInput, restrict_file_permissions, write_json_atomic
+from tg_signer.services import atomic_json_write
+from tg_signer.utils import UserInput, print_to_user
 
-DEFAULT_MODEL = "gpt-4o"
+DEFAULT_MODEL = "gpt-6-luna"
+DEFAULT_IMAGE_PROMPT = (
+    "你是一个**图片识别助手**，可以根据提供的图片和问题选择出**唯一正确**的选项，"
+    "如果你觉得每个都不对，也要给出一个你认为最符合的答案。"
+)
+DEFAULT_CALCULATION_PROMPT = (
+    "你是一个**答题助手**，可以根据用户的问题给出正确的回答，"
+    "只需要回复答案，不要解释，不要输出任何其他内容。"
+)
 
-logger = logging.getLogger("tg-signer")
+
+class AIRequestError(RuntimeError):
+    """A model request failed, with details safe to log."""
+
+
+def encode_image(image: bytes):
+    return base64.b64encode(image).decode("utf-8")
 
 
 class OpenAIConfig(TypedDict, total=False):
@@ -35,6 +49,9 @@ class OpenAIConfigManager:
     def has_env_config(self):
         return bool(os.environ.get("OPENAI_API_KEY"))
 
+    def has_config(self) -> bool:
+        return self.has_env_config() and bool(self.load_file_config())
+
     def load_file_config(self) -> Optional[dict]:
         config_file = self.get_config_file()
         if config_file.exists():
@@ -45,17 +62,11 @@ class OpenAIConfigManager:
 
     def save_config(self, api_key: str, base_url: str = None, model: str = None):
         config_file = self.get_config_file()
-        self.workdir.mkdir(parents=True, exist_ok=True)
         config = OpenAIConfig(api_key=api_key, base_url=base_url, model=model)
-        write_json_atomic(
-            config_file,
-            config,
-            fsync=True,
-            before_replace=restrict_file_permissions,
-        )
-        restrict_file_permissions(config_file)
+        atomic_json_write(config_file, config)
 
     def load_config(self) -> Optional[OpenAIConfig]:
+        # 环境变量优先
         if self.has_env_config():
             return OpenAIConfig(
                 api_key=os.environ["OPENAI_API_KEY"],
@@ -65,11 +76,11 @@ class OpenAIConfigManager:
         return self.load_file_config()
 
     def ask_for_config(self):
-        print("开始配置OpenAI API并保存至本地。")
+        print_to_user("开始配置OpenAI API并保存至本地。")
         input_ = UserInput()
         api_key = input_("请输入 OPENAI_API_KEY: ").strip()
         while not api_key:
-            print("API Key不能为空！")
+            print_to_user("API Key不能为空！")
             api_key = input_("请输入 OPENAI_API_KEY: ").strip()
 
         base_url = (
@@ -85,35 +96,21 @@ class OpenAIConfigManager:
             or None
         )
         self.save_config(api_key, base_url=base_url, model=model)
-        print("OpenAI配置已保存。")
+        print_to_user("OpenAI配置已保存。")
         return self.load_config()
 
 
 def get_openai_client(
     api_key: str = None,
     base_url: str = None,
-) -> "AsyncOpenAI":
-    from openai import AsyncOpenAI
+    **kwargs,
+) -> Optional["AsyncOpenAI"]:
+    from openai import AsyncOpenAI, OpenAIError
 
-    return AsyncOpenAI(api_key=api_key, base_url=base_url)
-
-
-async def test_openai_connection(
-    api_key: str, base_url: str | None = None, model: str | None = None
-) -> tuple[bool, str]:
-    """调用模型列表接口测试 OpenAI 兼容 API 的连通性。"""
-    api_key = api_key.strip()
-    if not api_key:
-        return False, "API Key 不能为空"
-    client = get_openai_client(api_key=api_key, base_url=base_url)
     try:
-        await client.models.list()
-        suffix = f"，模型：{model}" if model else ""
-        return True, f"连接成功{suffix}"
-    except Exception as exc:  # noqa: BLE001
-        return False, f"连接失败：{exc}"
-    finally:
-        await client.close()
+        return AsyncOpenAI(api_key=api_key, base_url=base_url, **kwargs)
+    except OpenAIError:
+        return None
 
 
 class AITools:
@@ -123,19 +120,37 @@ class AITools:
         )
         self.default_model = cfg.get("model") or DEFAULT_MODEL
 
+    async def _create_completion(self, client: "AsyncOpenAI", **kwargs):
+        from openai import APIStatusError, OpenAIError
+
+        client = client or self.client
+        if client is None:
+            raise AIRequestError("无法初始化大模型客户端")
+
+        try:
+            return await client.chat.completions.create(**kwargs)
+        except OpenAIError as exc:
+            detail = type(exc).__name__
+            if isinstance(exc, APIStatusError):
+                detail += f" (HTTP {exc.status_code})"
+            raise AIRequestError(detail) from exc
+
     async def choose_option_by_image(
         self,
         image: bytes,
         query: str,
         options: list[tuple[int, str]],
+        client: "AsyncOpenAI" = None,
+        model: str = None,
+        sys_prompt: str | None = None,
     ) -> int:
-        sys_prompt = """你是一个**图片识别助手**，可以根据提供的图片和问题选择出**唯一正确**的选项，如果你觉得每个都不对，也要给出一个你认为最符合的答案，以如下JSON格式输出你的回复：
-    {
-      "option": 1,  // 整数，表示选项的序号，从0开始。
-      "reason": "这么选择的原因，30字以内"
-    }
-    option字段表示你选择的选项。
-    """
+        instruction = (sys_prompt or "").strip() or DEFAULT_IMAGE_PROMPT
+        sys_prompt = (
+            f"{instruction}\n\n"
+            '请只输出 JSON，例如 {"option": 0, "reason": "选择原因"}。'
+            "option 是从 0 开始的整数选项序号，reason 限 30 字以内。"
+        )
+        model = model or self.default_model
         text_query = f"问题为：{query}, 选项为：{json.dumps(options)}。"
         messages = [
             {"role": "system", "content": sys_prompt},
@@ -146,57 +161,54 @@ class AITools:
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": (
-                                "data:image/jpeg;base64,"
-                                f"{base64.b64encode(image).decode('utf-8')}"
-                            )
+                            "url": f"data:image/jpeg;base64,{encode_image(image)}"
                         },
                     },
                 ],
             },
         ]
-        completion = await self.client.chat.completions.create(
+        completion = await self._create_completion(
+            client,
             messages=messages,
-            model=self.default_model,
+            model=model,
             response_format={"type": "json_object"},
             stream=False,
-            temperature=0.1,
         )
         message = completion.choices[0].message
-        result = json_repair.loads(message.content or "")
-        if not isinstance(result, dict):
-            logger.warning("图片识别返回的不是 JSON 对象: %r", message.content)
-            return -1
-        try:
-            return int(result["option"])
-        except (KeyError, TypeError, ValueError):
-            logger.warning("图片识别返回缺少合法的 option 字段: %r", message.content)
-            return -1
+        result = json_repair.loads(message.content)
+        return int(result["option"])
 
-    async def calculate_problem(self, query: str) -> str:
-        messages = [
-            {
-                "role": "system",
-                "content": "你是一个**答题助手**，可以根据用户的问题给出正确的回答，"
-                "只需要回复答案，不要解释，不要输出任何其他内容。",
-            }
-        ]
+    async def calculate_problem(
+        self,
+        query: str,
+        sys_prompt: str | None = None,
+        client: "AsyncOpenAI" = None,
+        model: str = None,
+    ) -> str:
+        model = model or self.default_model
+        sys_prompt = (sys_prompt or "").strip() or DEFAULT_CALCULATION_PROMPT
         text = f"问题是: {query}\n\n只需要给出答案，不要解释，不要输出任何其他内容。The answer is:"
-        messages.append({"role": "user", "content": text})
-        completion = await self.client.chat.completions.create(
+        messages = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": text},
+        ]
+        completion = await self._create_completion(
+            client,
             messages=messages,
-            model=self.default_model,
+            model=model,
             stream=False,
-            temperature=0.1,
         )
-        content = completion.choices[0].message.content
-        return (content or "").strip()
+        return completion.choices[0].message.content.strip()
 
     async def get_reply(
         self,
         sys_prompt: str,
         query: str,
+        client: "AsyncOpenAI" = None,
+        model: str = None,
     ) -> str:
+        model = model or self.default_model
+        client = client or self.client
         messages = [
             {
                 "role": "system",
@@ -204,10 +216,30 @@ class AITools:
             },
             {"role": "user", "content": f"{query}"},
         ]
-        completion = await self.client.chat.completions.create(
+        # noinspection PyTypeChecker
+        completion = await client.chat.completions.create(
             messages=messages,
-            model=self.default_model,
+            model=model,
             stream=False,
         )
         message = completion.choices[0].message
-        return message.content or ""
+        return message.content
+
+
+async def test_openai_connection(
+    api_key: str, base_url: str | None = None, model: str | None = None
+) -> tuple[bool, str]:
+    api_key = api_key.strip()
+    if not api_key:
+        return False, "API Key 不能为空"
+    client = get_openai_client(api_key=api_key, base_url=base_url)
+    if client is None:
+        return False, "无法初始化大模型客户端"
+    try:
+        await client.models.list()
+        suffix = f"，模型：{model}" if model else ""
+        return True, f"连接成功{suffix}"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"连接失败：{exc}"
+    finally:
+        await client.close()
