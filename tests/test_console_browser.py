@@ -488,6 +488,14 @@ def test_automation_chat_single_multi_and_select_all(console):
     expect(dialog).to_be_visible()
     expect(dialog.locator("#chat-list")).to_be_hidden()
     expect(dialog.locator("#chat-check-list .chat-check")).to_have_count(2)
+    expect(dialog.locator("#chat-check-list .chat-check span").first).to_contain_text(
+        "Alpha group"
+    )
+    checkbox = dialog.locator("#chat-check-list .chat-check input").first.bounding_box()
+    assert checkbox and checkbox["width"] <= 24 and checkbox["height"] <= 24
+    assert dialog.locator("#chat-check-list").evaluate(
+        "(node) => node.scrollWidth <= node.clientWidth"
+    )
     dialog.locator("#chat-select-all").click()
     expect(dialog.locator("#chat-check-list input:checked")).to_have_count(2)
     expect(dialog.locator("#chat-select-all")).to_have_text("取消全选")

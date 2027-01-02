@@ -1676,10 +1676,11 @@ tbody tr:last-child td {
   max-height: 240px;
   padding: 6px;
   overflow-y: auto;
+  overflow-x: hidden;
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-.chat-check {
+.chat-check-list .chat-check {
   display: flex;
   gap: 8px;
   align-items: flex-start;
@@ -1687,10 +1688,25 @@ tbody tr:last-child td {
   border-radius: 4px;
   cursor: pointer;
   font-size: 13px;
+  font-weight: 400;
   line-height: 1.45;
+  color: var(--ink);
 }
-.chat-check:hover { background: #f0f0ea; }
-.chat-check input { flex: none; margin-top: 2px; }
+.chat-check-list .chat-check:hover { background: #f0f0ea; }
+.chat-check-list .chat-check:has(input:checked) { background: #edf3ed; }
+.chat-check-list .chat-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  margin: 2px 0 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  accent-color: var(--green);
+}
+.chat-check-list .chat-check span { min-width: 0; overflow-wrap: anywhere; }
 .editor-header { flex-wrap: wrap; }
 
 #signer-form, .signer-chats, .signer-chat, .action-list {
