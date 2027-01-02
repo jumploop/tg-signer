@@ -820,6 +820,21 @@ def test_timer_example_and_custom_interval(console):
     assert data["handlers"][0]["params"]["chat_id"] == -1000000000005
 
 
+def test_timer_trigger_options_layout(console):
+    page = console
+    page.click('.setup-options a[href="#/configs/automation"]')
+    page.get_by_role("button", name="工作日提醒").click()
+    page.get_by_text("默认对话与触发器选项", exact=True).click()
+    step = page.locator(".rule-step").first
+    chat = step.locator(".rule-chat-field").bounding_box()
+    trigger_id = step.locator(".rule-grid-chat > .field").nth(0).bounding_box()
+    delay = step.locator(".rule-grid-chat > .field").nth(1).bounding_box()
+    assert chat and trigger_id and delay
+    assert chat["width"] > trigger_id["width"] * 1.5
+    assert abs(trigger_id["x"] - chat["x"]) < 2
+    assert abs(trigger_id["y"] - delay["y"]) < 2
+
+
 def test_holiday_example_and_options(console):
     page = console
     page.click('.setup-options a[href="#/configs/automation"]')

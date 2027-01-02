@@ -30,7 +30,10 @@ export const actions = {
 };
 
 const row = (...children) => el("div", { className: "control-row" }, ...children);
-const grid = (...children) => el("div", { className: "rule-grid" }, ...children);
+const grid = (...children) => el("div", {
+  className: children.some((child) => child?.classList?.contains("rule-chat-field"))
+    ? "rule-grid rule-grid-chat" : "rule-grid",
+}, ...children);
 const note = (text) => el("small", { className: "hint" }, text);
 const button = (text, onClick) =>
   el("button", { type: "button", className: "text-button", onClick }, text);
@@ -231,7 +234,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
         control.dispatchEvent(new Event("input", { bubbles: true }));
       }, { multiple: true, title: msg("selectChats"), selected: scopeValues(model) });
     });
-    return el("div", { className: "rule-stack" },
+    return el("div", { className: "rule-stack rule-chat-field" },
       el("div", { className: "inline-field" }, field(label, control), pick),
       el("div", { className: "control-row" }, hint, all));
   }
@@ -326,7 +329,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
         number(p, "reply_to_message_id", msg("replyIdFilter"), 1), check(p, "reply_to_me", msg("replyToMe")));
       active ||= p.chat_ids?.length || p.from_user_ids?.length || p.ignore_sender_chat || p.reply_to_message_id || p.reply_to_me;
     } else {
-      options.push(chatField(p, msg("defaultChat")));
+      options.unshift(chatField(p, msg("defaultChat")));
       if (type === "timer") options.push(number(p, "random_seconds", msg("randomDelay"), 0, { initial: 0 }));
       if (type === "holiday") options.push(number(p, "random_seconds", msg("randomDelay"), 0, { initial: 0 }));
       active ||= p.chat_id || p.chat_ids?.length || p.random_seconds;

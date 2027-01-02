@@ -1899,7 +1899,12 @@ tbody tr:last-child td {
 .rule-step { background: var(--panel); padding: 12px; }
 .rule-step > .control-row:last-child { justify-content: flex-end; }
 .rule-grid { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); align-items: end; }
+.rule-grid-chat { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.rule-grid > .rule-chat-field { grid-column: 1 / -1; gap: 6px; }
 .rule-grid .checkbox { min-height: 40px; }
+@media (max-width: 650px) {
+  .rule-grid-chat { grid-template-columns: minmax(0, 1fr); }
+}
 .rule-stack h4 { margin: 8px 0 2px; font-size: 14px; }
 .rule-stack > .text-button { justify-self: start; }
 .control-row > strong, .control-row > h4 { margin-right: auto; font-size: 14px; }
