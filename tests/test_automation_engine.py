@@ -315,6 +315,92 @@ async def test_holiday_trigger_runs_and_renders_template(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_holiday_trigger_sends_to_multiple_default_chats(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path)
+    register_builtin_handlers()
+    worker.send_message = AsyncMock()
+    now = datetime(2026, 2, 17, 9, 0, tzinfo=timezone.utc)
+    worker.config = AutomationConfig(
+        rules=[
+            RuleConfig(
+                id="holiday",
+                triggers=[
+                    HolidayTriggerConfig(
+                        id="h",
+                        type="holiday",
+                        params={
+                            "chat_id": -100123,
+                            "chat_ids": [-100456, -100789],
+                            "holidays": ["spring_festival"],
+                            "time": "09:00",
+                        },
+                    )
+                ],
+                handlers=[HandlerConfig(handler="send_text", params={"text": "祝福"})],
+            )
+        ]
+    )
+    worker.state.set_trigger_next_run("holiday", "h", now)
+    monkeypatch.setattr("tg_signer.automation.engine.get_now", lambda: now)
+
+    task = asyncio.create_task(worker.timer_loop())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    assert [call.args[0] for call in worker.send_message.await_args_list] == [
+        -100123,
+        -100456,
+        -100789,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_multiple_default_chats_do_not_duplicate_explicit_targets(
+    tmp_path, monkeypatch
+):
+    worker = make_worker(tmp_path)
+    register_builtin_handlers()
+    worker.send_message = AsyncMock()
+    now = datetime(2026, 2, 17, 9, 0, tzinfo=timezone.utc)
+    worker.config = AutomationConfig(
+        rules=[
+            RuleConfig(
+                id="holiday",
+                triggers=[
+                    HolidayTriggerConfig(
+                        id="h",
+                        type="holiday",
+                        params={
+                            "chat_ids": [-100123, -100456],
+                            "holidays": ["spring_festival"],
+                            "time": "09:00",
+                        },
+                    )
+                ],
+                handlers=[
+                    HandlerConfig(
+                        handler="send_text",
+                        params={"text": "祝福", "chat_ids": [-100999]},
+                    )
+                ],
+            )
+        ]
+    )
+    worker.state.set_trigger_next_run("holiday", "h", now)
+    monkeypatch.setattr("tg_signer.automation.engine.get_now", lambda: now)
+
+    task = asyncio.create_task(worker.timer_loop())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    assert [call.args[0] for call in worker.send_message.await_args_list] == [-100999]
+
+
+@pytest.mark.asyncio
 async def test_holiday_trigger_skips_expired_run(tmp_path, monkeypatch):
     worker = make_worker(tmp_path)
     register_builtin_handlers()

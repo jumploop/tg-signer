@@ -1670,6 +1670,27 @@ tbody tr:last-child td {
 #chat-list { padding: 5px; }
 #chat-list option { padding: 7px; border-radius: 4px; }
 #chat-list option:checked { background: var(--green); color: white; }
+.chat-check-list {
+  display: grid;
+  gap: 2px;
+  max-height: 240px;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.chat-check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.chat-check:hover { background: #f0f0ea; }
+.chat-check input { flex: none; margin-top: 2px; }
 .editor-header { flex-wrap: wrap; }
 
 #signer-form, .signer-chats, .signer-chat, .action-list {

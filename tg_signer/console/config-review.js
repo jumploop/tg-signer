@@ -58,11 +58,13 @@ function monitorLabel(item) {
 }
 
 function scope(model) {
-  return [model?.chat_id, ...(model?.chat_ids || [])].filter(Boolean).join(t("listSeparator"));
+  return [model?.chat_id, ...(model?.chat_ids || []), model?.to_chat_id]
+    .filter(Boolean).join(t("listSeparator"));
 }
 
 function triggerLabel({ type, params }, filters) {
-  const context = params.chat_id ? t("defaultPreview", params.chat_id) : "";
+  const defaultChats = scope(params);
+  const context = defaultChats ? t("defaultPreview", defaultChats) : "";
   if (type === "startup") return t("startupPreview") + context;
   if (type === "holiday") {
     const holidays = (params.holidays ?? defaultHolidays).map(holidayName).join(t("listSeparator")) || t("noHolidays");
@@ -86,7 +88,7 @@ function triggerLabel({ type, params }, filters) {
 function ruleLabel(rule) {
   if (rule.enabled === false) return t("disabledPreview", rule.id);
   function step({ handler, params }) {
-    const target = params?.chat_id || params?.to_chat_id;
+    const target = scope(params);
     if (handler === "forward") return t("forwardPreview", target || t("pendingTarget"));
     if (handler === "send_text" || handler === "reply_text") {
       const text = t(handler === "send_text" ? "sendPreview" : "replyPreview", quote(params?.text));

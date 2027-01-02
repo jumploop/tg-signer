@@ -35,6 +35,7 @@ class Event:
     now: datetime
     trigger_id: str
     rule_id: str
+    chat_ids: list[int | str] = field(default_factory=list)
     data: Dict[str, Any] = field(default_factory=dict)
 
 

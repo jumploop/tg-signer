@@ -123,6 +123,7 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 
 指定非空的 `from_user_ids` 后只匹配列表中的个人用户。以频道或群组身份发言时，无法核实发送者的个人身份，不会命中该列表。
 未限定发送者时，默认接受这类消息。设为 `ignore_sender_chat: true` 可排除它们，包括匿名群管理员的发言。这个选项也可写在规则的 `filters` 或传统监控的 `match_cfgs` 项中。
+控制台选择消息来源、过滤对话和发送目标时支持单选、多选和全选；消息来源留空表示所有对话。
 
 ### 4.2 timer 触发
 ```json
@@ -133,7 +134,8 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
     "cron": "0 9 * * *",
     "interval_seconds": 600,
     "random_seconds": 30,
-    "chat_id": -100123456
+    "chat_id": -100123456,
+    "chat_ids": [-100123456, "@my_group"]
   }
 }
 ```
@@ -141,6 +143,7 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 说明：
 - `cron` 与 `interval_seconds` 二选一即可。
 - 也可以先不配置两者，后续由 `schedule_next` 动态写入下次触发时间。
+- `chat_id` / `chat_ids` 可指定一个或多个默认对话；未指定目标的发送动作会发送到每个默认对话，显式指定目标的动作只执行一次。
 
 ### 4.3 holiday 触发
 ```json
@@ -151,7 +154,8 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
     "holidays": ["new_year", "spring_festival", "mid_autumn_festival"],
     "time": "09:00",
     "random_seconds": 300,
-    "chat_id": -100123456
+    "chat_id": -100123456,
+    "chat_ids": [-100123456, "@my_group"]
   }
 }
 ```
@@ -160,15 +164,18 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 - `holidays` 支持节日 ID 或中文名称，未填写时默认包含元旦、除夕、春节、元宵节、劳动节、端午节、中秋节和国庆节。
 - 支持元旦、除夕、春节、元宵节、情人节、妇女节、劳动节、儿童节、端午节、七夕节、教师节、中秋节、国庆节、重阳节、平安夜和圣诞节。
 - `time` 为发送时间，格式 `HH:MM` 或 `HH:MM:SS`；`random_seconds` 为发送前的随机延迟秒数。
+- `chat_id` / `chat_ids` 可指定一个或多个默认对话；未指定目标的发送动作会发送到每个默认对话，显式指定目标的动作只执行一次。
 - 节日当天错过发送时间后，不会在第二天补发，而是等待下一个所选节日。完整示例见 [holiday_greeting.json](./examples/holiday_greeting.json)。
 
 ### 4.4 startup 触发
 ```json
 {
   "type": "startup",
-  "params": {"chat_id": -100123456}
+  "params": {"chat_id": -100123456, "chat_ids": [-100123456, "@my_group"]}
 }
 ```
+
+`startup` 触发器的 `chat_id` / `chat_ids` 同样支持多个默认对话；未指定目标的发送动作会发送到每个默认对话。
 
 ## 5. Filter 与 Handler
 
@@ -192,6 +199,8 @@ Folder 可以使用名称或 ID。`--from-folder` 表示从该 Folder 发现对�
 - `blacklist_filter`: 黑名单拦截
 - `forward` / `external_forward`: 转发到 Telegram 或外部
 - `store_state` / `load_state`: 持久化变量
+
+`send_text`、`random_pick` 和 `forward` 支持用 `chat_ids` 列表指定多个目标对话；`reply_text` 和 `ai_reply` 仍只回复单个对话，多个默认对话时取第一个。控制台中的目标对话选择支持单选、多选和全选。
 
 用 `schedule_next` 从消息安排定时任务时，`params.trigger_id` 要与同一规则中的定时触发器 ID 一致。重命名触发器时也要更新这里的引用。
 `from_var_unit` 只决定如何换算变量值。如果变量缺失或无法转成数字，按 `delay_seconds` 或 `delay_minutes` 本身的单位计算默认延迟，再加上偏移量。

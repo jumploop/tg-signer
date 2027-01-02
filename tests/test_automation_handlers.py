@@ -10,9 +10,11 @@ from tg_signer.automation.handlers import (
     ai_reply,
     blacklist_filter,
     extract_regex,
+    forward,
     load_plugins,
     random_pick,
     schedule_next,
+    send_text,
     timer_chat_ids,
 )
 from tg_signer.automation.models import AutomationContext, Event, RuleStateStore
@@ -87,6 +89,21 @@ def test_holiday_chat_ids_use_holiday_scoped_actions():
     assert timer_chat_ids(rule, -100, "holiday") == [70]
 
 
+def test_timer_chat_ids_accepts_multiple_default_chats_and_handler_lists():
+    rule = RuleConfig(
+        id="r",
+        triggers=[TimerTriggerConfig(type="timer")],
+        handlers=[
+            HandlerConfig(handler="send_text", params={}),
+            HandlerConfig(handler="send_text", params={"chat_ids": [10, 20]}),
+            HandlerConfig(
+                handler="ai_reply", params={"store_var": "x", "chat_ids": [30]}
+            ),
+        ],
+    )
+    assert timer_chat_ids(rule, [-100, -200]) == [-100, -200, 10, 20]
+
+
 @pytest.mark.asyncio
 async def test_extract_regex_sets_var(ctx):
     event = message_event("cooldown 42", chat_id=123)
@@ -137,6 +154,30 @@ async def test_random_pick_sets_var_without_sending(ctx):
     await random_pick(message_event("hi"), ctx, {"choices": ["a", "b"], "var": "pick"})
     assert ctx.vars["pick"] in {"a", "b"}
     ctx.worker.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_send_text_and_random_pick_support_chat_ids(ctx):
+    await send_text(message_event("hi"), ctx, {"text": "hello", "chat_ids": [10, 20]})
+    await random_pick(
+        message_event("hi"), ctx, {"choices": ["a"], "chat_ids": [30, 40]}
+    )
+    assert [call.args[0] for call in ctx.worker.send_message.await_args_list] == [
+        10,
+        20,
+        30,
+        40,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_forward_supports_chat_ids(ctx):
+    ctx.client = Mock(forward_messages=AsyncMock())
+    await forward(message_event("hi"), ctx, {"chat_ids": [10, 20]})
+    assert [call.args[0] for call in ctx.client.forward_messages.await_args_list] == [
+        10,
+        20,
+    ]
 
 
 @pytest.mark.asyncio

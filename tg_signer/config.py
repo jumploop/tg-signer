@@ -713,6 +713,7 @@ class TimerTriggerParams(ChatRefsMixin):
     model_config = ConfigDict(extra="forbid")
 
     chat_id: Optional[Union[int, str]] = None
+    chat_ids: Optional[List[Union[int, str]]] = None
     cron: Optional[str] = None
     interval_seconds: Optional[int] = Field(default=None, gt=0)
     random_seconds: int = Field(default=0, ge=0)
@@ -722,6 +723,7 @@ class HolidayTriggerParams(ChatRefsMixin):
     model_config = ConfigDict(extra="forbid")
 
     chat_id: Optional[Union[int, str]] = None
+    chat_ids: Optional[List[Union[int, str]]] = None
     holidays: List[str] = Field(default_factory=lambda: list(DEFAULT_HOLIDAY_IDS))
     time: str = "09:00"
     random_seconds: int = Field(default=0, ge=0)
@@ -741,6 +743,7 @@ class StartupTriggerParams(ChatRefsMixin):
     model_config = ConfigDict(extra="forbid")
 
     chat_id: Optional[Union[int, str]] = None
+    chat_ids: Optional[List[Union[int, str]]] = None
 
 
 class BaseTriggerConfig(BaseModel):

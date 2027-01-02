@@ -7,12 +7,14 @@ from tg_signer.config import (
     AutomationConfig,
     FilterConfig,
     HandlerConfig,
+    HolidayTriggerConfig,
     MessageTriggerConfig,
     RuleConfig,
     SendDiceAction,
     SignChatV2,
     SignChatV3,
     SignConfigV3,
+    StartupTriggerConfig,
     TimerTriggerConfig,
     format_validation_error,
     normalize_sign_at,
@@ -248,6 +250,15 @@ def test_trigger_chat_ids_list_normalized():
         type="message", params={"chat_ids": ["123", "@neo", 456]}
     )
     assert trigger.params.chat_ids == [123, "@neo", 456]
+
+
+def test_timer_holiday_startup_trigger_chat_ids_list_normalized():
+    timer = TimerTriggerConfig(type="timer", params={"chat_ids": ["123", "@neo"]})
+    holiday = HolidayTriggerConfig(type="holiday", params={"chat_ids": ["-1001"]})
+    startup = StartupTriggerConfig(type="startup", params={"chat_ids": ["@group"]})
+    assert timer.params.chat_ids == [123, "@neo"]
+    assert holiday.params.chat_ids == [-1001]
+    assert startup.params.chat_ids == ["@group"]
 
 
 def test_filter_numeric_string_chat_id_becomes_int():

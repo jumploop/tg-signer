@@ -11,7 +11,13 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, Literal, Optional
 
 from pyrogram.types import Message
 
-from tg_signer.config import ChatId, HttpCallback, RuleConfig, UDPForward
+from tg_signer.config import (
+    ChatId,
+    HttpCallback,
+    RuleConfig,
+    UDPForward,
+    normalize_chat_username,
+)
 from tg_signer.core import UserMonitor
 from tg_signer.notification.server_chan import sc_send
 
@@ -221,9 +227,47 @@ def load_plugins(handlers_dir: Path, logger: logging.Logger) -> None:
     )
 
 
-def timer_chat_ids(
-    rule: RuleConfig, default_chat: ChatId | None, trigger_type: str = "timer"
+def chat_targets(
+    params: Dict[str, Any], fallback: ChatId | list[ChatId] | None = None
 ) -> list[ChatId]:
+    targets: list[ChatId] = []
+    for key in ("chat_id", "to_chat_id"):
+        value = params.get(key)
+        if value is not None and value != "":
+            targets.append(value)
+    for value in params.get("chat_ids") or []:
+        if value is not None and value != "":
+            targets.append(value)
+    if not targets and fallback is not None:
+        fallbacks = fallback if isinstance(fallback, (list, tuple)) else [fallback]
+        targets.extend(chat for chat in fallbacks if chat is not None and chat != "")
+    result = []
+    seen = set()
+    for target in targets:
+        if isinstance(target, str):
+            text = target.strip()
+            key = (
+                int(text)
+                if re.fullmatch(r"-?\d+", text)
+                else normalize_chat_username(text)
+            )
+        else:
+            key = target
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(target)
+    return result
+
+
+def timer_chat_ids(
+    rule: RuleConfig,
+    default_chat: ChatId | list[ChatId] | None,
+    trigger_type: str = "timer",
+) -> list[ChatId]:
+    defaults = (
+        default_chat if isinstance(default_chat, (list, tuple)) else [default_chat]
+    )
     targets = []
     for action in rule.handlers_for(trigger_type):
         name, params = action.handler, action.params
@@ -233,9 +277,11 @@ def timer_chat_ids(
             continue
         if name == "random_pick" and params.get("var"):
             continue
-        chat_id = params.get("chat_id") or default_chat
-        if chat_id is not None:
-            targets.append(chat_id)
+        explicit = chat_targets(params)
+        if explicit:
+            targets.extend(explicit)
+        else:
+            targets.extend(chat for chat in defaults if chat is not None and chat != "")
     return targets
 
 
@@ -246,23 +292,24 @@ async def send_text(
     if not text:
         ctx.log("send_text: 空文本", level="WARNING")
         return "stop"
-    chat_id = params.get("chat_id") or event.chat_id
-    if chat_id is None:
+    targets = chat_targets(params, event.chat_ids or event.chat_id)
+    if not targets:
         ctx.log("send_text: 缺少chat_id", level="WARNING")
         return "stop"
     text = render_template(text, event, ctx)
     delete_after = params.get("delete_after")
     reply_to_message_id = params.get("reply_to_message_id")
     ctx.log(
-        f"send_text: chat_id={chat_id}, delete_after={delete_after}, reply_to={reply_to_message_id}",
+        f"send_text: chat_ids={targets}, delete_after={delete_after}, reply_to={reply_to_message_id}",
         level="DEBUG",
     )
-    await ctx.worker.send_message(
-        chat_id,
-        text,
-        delete_after=delete_after,
-        reply_to_message_id=reply_to_message_id,
-    )
+    for chat_id in targets:
+        await ctx.worker.send_message(
+            chat_id,
+            text,
+            delete_after=delete_after,
+            reply_to_message_id=reply_to_message_id,
+        )
     return "continue"
 
 
@@ -416,21 +463,22 @@ async def forward(
     if not event.message:
         ctx.log("forward: 缺少message", level="WARNING")
         return "stop"
-    to_chat_id = params.get("chat_id") or params.get("to_chat_id")
-    if to_chat_id is None:
+    targets = chat_targets(params)
+    if not targets:
         ctx.log("forward: 缺少chat_id", level="WARNING")
         return "stop"
     from_chat_id = params.get("from_chat_id") or event.chat_id
     message_id = params.get("message_id") or event.message.id
     ctx.log(
-        f"forward: from={from_chat_id}, to={to_chat_id}, message_id={message_id}",
+        f"forward: from={from_chat_id}, to={targets}, message_id={message_id}",
         level="DEBUG",
     )
-    await ctx.client.forward_messages(
-        to_chat_id,
-        from_chat_id,
-        message_id,
-    )
+    for to_chat_id in targets:
+        await ctx.client.forward_messages(
+            to_chat_id,
+            from_chat_id,
+            message_id,
+        )
     return "continue"
 
 
@@ -588,13 +636,16 @@ async def random_pick(
         ctx.vars[var] = chosen
         ctx.log(f"random_pick: 变量模式 {var}={chosen}", level="DEBUG")
         return "continue"
-    chat_id = params.get("chat_id") or event.chat_id
-    if chat_id is None:
+    targets = chat_targets(params, event.chat_ids or event.chat_id)
+    if not targets:
         ctx.log("random_pick: 缺少chat_id", level="WARNING")
         return "stop"
     rendered = render_template(str(chosen), event, ctx)
-    ctx.log(f"random_pick: 发送模式 chat_id={chat_id}, value={rendered}", level="DEBUG")
-    await ctx.worker.send_message(chat_id, rendered)
+    ctx.log(
+        f"random_pick: 发送模式 chat_ids={targets}, value={rendered}", level="DEBUG"
+    )
+    for chat_id in targets:
+        await ctx.worker.send_message(chat_id, rendered)
     return "continue"
 
 

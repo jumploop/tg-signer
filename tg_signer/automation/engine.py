@@ -44,6 +44,14 @@ from .models import AutomationContext, Event, RuleStateStore
 logger = logging.getLogger("tg-signer")
 
 
+def trigger_default_chats(params) -> list:
+    chats = []
+    for value in [params.chat_id, *(params.chat_ids or [])]:
+        if value is not None and value != "" and value not in chats:
+            chats.append(value)
+    return chats
+
+
 class UserAutomation(BaseUserWorker[AutomationConfig]):
     """规则驱动的自动化执行器。
 
@@ -177,14 +185,16 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                             rule.id,
                             self.trigger_id(rule, trigger, index),
                             trigger.params,
-                            timer_chat_ids(rule, trigger.params.chat_id),
+                            timer_chat_ids(rule, trigger_default_chats(trigger.params)),
                         )
                     elif trigger.type == "holiday":
                         self.state.sync_holiday_schedule(
                             rule.id,
                             self.trigger_id(rule, trigger, index),
                             trigger.params,
-                            timer_chat_ids(rule, trigger.params.chat_id, "holiday"),
+                            timer_chat_ids(
+                                rule, trigger_default_chats(trigger.params), "holiday"
+                            ),
                         )
             self.state.save()
             register_builtin_handlers()
@@ -238,9 +248,11 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                 f"执行 startup 触发: rule={rule.id}, trigger={trigger_id}",
                 level="DEBUG",
             )
+            chats = trigger_default_chats(trigger_params)
             event = Event(
                 type="startup",
-                chat_id=trigger_params.chat_id,
+                chat_id=chats[0] if chats else None,
+                chat_ids=chats,
                 message=None,
                 now=get_now(),
                 trigger_id=trigger_id,
@@ -310,9 +322,11 @@ class UserAutomation(BaseUserWorker[AutomationConfig]):
                             f"触发 {trigger.type}: rule={rule.id}, trigger={trigger_id}, due={next_run.isoformat()}",
                             level="DEBUG",
                         )
+                        chats = trigger_default_chats(trigger.params)
                         event = Event(
                             type=trigger.type,
-                            chat_id=trigger.params.chat_id,
+                            chat_id=chats[0] if chats else None,
+                            chat_ids=chats,
                             message=None,
                             now=now,
                             trigger_id=trigger_id,

@@ -81,7 +81,7 @@ If a chat is missing from recent chats, add it manually to a Telegram folder nam
 
 ### Automation and monitoring
 
-Rules can run on a message, a schedule, a holiday or task startup. Holiday triggers support Gregorian and lunar holidays and can send a greeting template on selected holidays. Use a new name for the template to avoid overwriting an existing configuration.
+Rules can run on a message, a schedule, a holiday or task startup. Holiday triggers support Gregorian and lunar holidays and can send a greeting template on selected holidays. Use a new name for the template to avoid overwriting an existing configuration. When choosing chats for automation rules in the console, single selection, multiple selection and Select all are supported; leaving source chats empty matches all chats.
 
 ```sh
 tg-signer automation init my_auto

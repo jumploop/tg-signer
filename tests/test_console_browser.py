@@ -105,6 +105,18 @@ def open_extra(page, label):
         details.locator("summary").click()
 
 
+def mock_chats(page, chats):
+    def chat_route(route):
+        body = {"chats": chats, "updated_at": "2027-01-01T00:00:00+00:00"}
+        if route.request.method != "GET":
+            body = chats
+        route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(body)
+        )
+
+    page.route("**/api/v1/chats**", chat_route)
+
+
 @pytest.mark.parametrize("console_locale", ["en-US"])
 def test_language_preference_and_token(console):
     page = console
@@ -447,6 +459,111 @@ def test_monitor_automation_and_multiple_accounts(console, telegram_server):
     assert not telegram_server.calls(raw.functions.messages.SendMessage)
 
 
+def test_automation_chat_single_multi_and_select_all(console):
+    page = console
+    chats = [
+        {
+            "id": 101,
+            "title": "Alpha group",
+            "username": "alpha",
+            "type": "SUPERGROUP",
+            "is_forum": False,
+        },
+        {
+            "id": 102,
+            "title": "Beta group",
+            "username": "beta",
+            "type": "SUPERGROUP",
+            "is_forum": False,
+        },
+    ]
+
+    mock_chats(page, chats)
+    page.click('.nav-item[href="#/configs"]')
+    page.click('#config-kind a[href="#/configs/automation"]')
+    page.get_by_role("button", name=re.compile("关键词转发")).click()
+    card = page.locator(".rule-card").first
+    card.get_by_role("button", name="选对话").first.click()
+    dialog = page.locator("#chat-dialog")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator("#chat-list")).to_be_hidden()
+    expect(dialog.locator("#chat-check-list .chat-check")).to_have_count(2)
+    dialog.locator("#chat-select-all").click()
+    expect(dialog.locator("#chat-check-list input:checked")).to_have_count(2)
+    expect(dialog.locator("#chat-select-all")).to_have_text("取消全选")
+    dialog.locator("#chat-check-list .chat-check").nth(1).locator("input").uncheck()
+    expect(dialog.locator("#chat-select-all")).to_have_text("全选")
+    dialog.locator("#choose-chat").click()
+    page.click("#json-mode")
+    params = json.loads(page.locator("#config-editor").input_value())["rules"][0][
+        "triggers"
+    ][0]["params"]
+    assert params["chat_id"] == 101
+    assert "chat_ids" not in params
+
+    page.click("#form-mode")
+    page.locator(".rule-card").first.get_by_role("button", name="选对话").first.click()
+    dialog = page.locator("#chat-dialog")
+    expect(dialog.locator("#chat-check-list input:checked")).to_have_count(1)
+    dialog.locator("#chat-select-all").click()
+    expect(dialog.locator("#chat-check-list input:checked")).to_have_count(2)
+    dialog.locator("#choose-chat").click()
+    page.click("#json-mode")
+    params = json.loads(page.locator("#config-editor").input_value())["rules"][0][
+        "triggers"
+    ][0]["params"]
+    assert params["chat_ids"] == [101, 102]
+    assert "chat_id" not in params
+
+    page.click("#form-mode")
+    page.locator(".rule-card").first.get_by_role("button", name="不限来源对话").click()
+    page.click("#json-mode")
+    params = json.loads(page.locator("#config-editor").input_value())["rules"][0][
+        "triggers"
+    ][0]["params"]
+    assert "chat_id" not in params
+    assert "chat_ids" not in params
+
+
+def test_automation_send_target_multi_select(console):
+    page = console
+    chats = [
+        {
+            "id": 101,
+            "title": "Alpha group",
+            "username": "alpha",
+            "type": "SUPERGROUP",
+            "is_forum": False,
+        },
+        {
+            "id": 102,
+            "title": "Beta group",
+            "username": "beta",
+            "type": "SUPERGROUP",
+            "is_forum": False,
+        },
+    ]
+    mock_chats(page, chats)
+    page.click('.nav-item[href="#/configs"]')
+    page.click('#config-kind a[href="#/configs/automation"]')
+    page.get_by_role("button", name=re.compile("工作日提醒")).click()
+    target = (
+        page.locator(".inline-field")
+        .filter(has=page.get_by_label("目标对话", exact=True))
+        .first
+    )
+    target.get_by_role("button", name="选对话").click()
+    dialog = page.locator("#chat-dialog")
+    dialog.locator("#chat-select-all").click()
+    dialog.locator("#choose-chat").click()
+    page.click("#json-mode")
+    params = json.loads(page.locator("#config-editor").input_value())["rules"][0][
+        "handlers"
+    ][0]["params"]
+    assert params["chat_ids"] == [101, 102]
+    assert "chat_id" not in params
+
+
 def test_task_account_single_multi_and_select_all(console):
     page = console
     page.click('.nav-item[href="#/configs"]')
@@ -608,7 +725,7 @@ def test_rule_examples_preview_and_scope(console, telegram_server):
     page.get_by_label("转发目标", exact=True).fill("@destination")
     page.click("#save-config")
     expect(source).to_be_focused()
-    page.get_by_text("不限来源对话", exact=True).click()
+    page.get_by_text("不限来源对话", exact=True).first.click()
     expect(review).to_contain_text("所有对话")
     source.fill("@source")
     expect(review).to_contain_text("@source")

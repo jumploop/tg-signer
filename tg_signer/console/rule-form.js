@@ -174,6 +174,68 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
     }));
   }
 
+  function scopeValues(model) {
+    return [model.chat_id, ...(model.chat_ids || [])]
+      .filter((value) => value !== undefined && value !== null && String(value).trim() !== "")
+      .map((value) => String(value).trim());
+  }
+
+  function setScope(model, values) {
+    const unique = [];
+    const seen = new Set();
+    for (const value of values) {
+      const text = String(value).trim();
+      if (!text) continue;
+      const key = /^-?\d+$/.test(text) ? text : text.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(text);
+    }
+    delete model.chat_id;
+    delete model.chat_ids;
+    if (unique.length === 1) model.chat_id = idValue(unique[0]);
+    else if (unique.length > 1) model.chat_ids = unique.map(idValue);
+  }
+
+  function chatField(model, label, { allowAll = false, required = false, pending = false } = {}) {
+    const control = el("input", { type: "text", className: "rule-chat",
+      placeholder: msg("numericUsername"), autocomplete: "off" });
+    const hint = el("small", { className: "hint" });
+    const all = allowAll ? button(msg("anySource"), () => {
+      control.value = "";
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    }) : null;
+    function update() {
+      const values = scopeValues(model);
+      const waiting = pending && model.chat_id === "" && !model.chat_ids?.length;
+      control.required = required || waiting;
+      if (all) all.hidden = !waiting && !values.length;
+      setText(hint, waiting ? msg("chatScopePending")
+        : allowAll ? (values.length ? msg("chatScopeHint") : msg("chatScopeAll"))
+        : msg("chatTargetHint"));
+    }
+    control.value = scopeValues(model).join(", ");
+    control.oninput = () => {
+      setScope(model, parts(control.value));
+      update();
+      edited();
+    };
+    update();
+    const pick = button(msg("chooseChat"), () => {
+      chooseChat((picked) => {
+        const chats = Array.isArray(picked) ? picked : [picked];
+        const values = chats.map((chat) => chat.chat_id ?? chat.id).filter((value) => value != null).map(String);
+        setScope(model, values);
+        control.value = scopeValues(model).join(", ");
+        if (chats.length) suggestChatName(chats[0]);
+        control.dispatchEvent(new Event("input", { bubbles: true }));
+      }, { multiple: true, title: msg("selectChats"), selected: scopeValues(model) });
+    });
+    return el("div", { className: "rule-stack" },
+      el("div", { className: "inline-field" }, field(label, control), pick),
+      el("div", { className: "control-row" }, hint, all));
+  }
+
   function senders(model, source) {
     const control = input(model, "from_user_ids", msg("senders"), {
       placeholder: msg("senderHint"), convert: toIds,
@@ -255,38 +317,25 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
     const p = item.params ??= {};
     const type = item.type;
     const options = [input(item, "id", msg("optionalTrigger"))];
-    let source, sourceHint;
+    let source;
     let active = item.id;
     if (type === "message") {
-      // 空字符串表示示例尚未选来源。已有配置省略 chat_id 时仍支持不限对话。
-      source = target(p, "chat_id", msg("listenChat"), p.chat_id != null);
+      source = chatField(p, msg("listenChat"), { allowAll: true, pending: true });
       $("input", source).name = "source-chat";
-      const other = input(p, "chat_ids", msg("moreChats"), { convert: toIds });
-      const chat = $("input", source);
-      sourceHint = row();
-      function updateScope() {
-        const scoped = p.chat_id != null && !p.chat_ids?.length;
-        chat.required = scoped;
-        sourceHint.replaceChildren(scoped
-          ? note(msg("pickSource"))
-          : note(msg("allSourcesHint")));
-        if (scoped) sourceHint.append(button(msg("anySource"), () => { delete p.chat_id; redraw(); }));
-      }
-      source.oninput = other.oninput = updateScope;
-      updateScope();
-      options.push(other, senders(p), check(p, "ignore_sender_chat", msg("ignoreSenderChat")),
+      options.push(senders(p), check(p, "ignore_sender_chat", msg("ignoreSenderChat")),
         number(p, "reply_to_message_id", msg("replyIdFilter"), 1), check(p, "reply_to_me", msg("replyToMe")));
       active ||= p.chat_ids?.length || p.from_user_ids?.length || p.ignore_sender_chat || p.reply_to_message_id || p.reply_to_me;
     } else {
-      options.push(target(p, "chat_id", msg("defaultChat")));
+      options.push(chatField(p, msg("defaultChat")));
       if (type === "timer") options.push(number(p, "random_seconds", msg("randomDelay"), 0, { initial: 0 }));
       if (type === "holiday") options.push(number(p, "random_seconds", msg("randomDelay"), 0, { initial: 0 }));
-      active ||= p.chat_id || p.random_seconds;
+      active ||= p.chat_id || p.chat_ids?.length || p.random_seconds;
     }
     return el("div", { className: "rule-step" },
       grid(dropdown(msg("triggerType"), triggers, type, (v) => {
         item.type = v;
         item.params = { chat_id: p.chat_id };
+        if (p.chat_ids?.length) item.params.chat_ids = [...p.chat_ids];
         if (v === "timer") item.params.cron = "0 9 * * *";
         if (v === "holiday") Object.assign(item.params, { holidays: [...defaultHolidays], time: "09:00" });
         redraw();
@@ -295,7 +344,6 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       type === "holiday" ? el("div", { className: "rule-stack" }, holidayChecks(p),
         grid(input(p, "time", msg("sendTime"), { type: "time", step: 1, required: true }))) : null,
       type === "startup" ? note(msg("startupNote")) : null,
-      sourceHint,
       advanced(type === "message" ? msg("triggerOptions") : msg("timerOptions"), active, grid(...options)),
       moveActions(list, index, msg("removeTrigger")));
   }
@@ -325,19 +373,23 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
         } else {
           fields.push(input(p, "text", msg("textTemplate"), { area: 2, required: true, placeholder: msg("variableHint") }));
         }
-        const dest = target(p, "chat_id", messageOnly ? msg("currentChat") : msg("destChat"));
+        const dest = name === "send_text"
+          ? chatField(p, messageOnly ? msg("currentChat") : msg("destChat"))
+          : target(p, "chat_id", messageOnly ? msg("currentChat") : msg("destChat"));
         if (!messageOnly) {
           if (name === "send_text") $("input", dest).dataset.sendTarget = item.trigger_type || "";
           fields.push(dest);
         }
         fields.push(advanced(messageOnly ? msg("destOptions") : msg("deleteOptions"),
-          messageOnly && p.chat_id || p.delete_after != null || p.reply_to_message_id,
+          messageOnly && (p.chat_id || p.chat_ids?.length) || p.delete_after != null || p.reply_to_message_id,
           grid(messageOnly ? dest : null, number(p, "delete_after", msg("deleteAfter")),
             number(p, "reply_to_message_id", msg("replyId"), 1))));
         break;
       }
       case "forward":
-        fields.push(target(p, p.to_chat_id && !p.chat_id ? "to_chat_id" : "chat_id", msg("forwardDest"), true));
+        fields.push(p.to_chat_id && !p.chat_id && !p.chat_ids?.length
+          ? target(p, "to_chat_id", msg("forwardDest"), true)
+          : chatField(p, msg("forwardDest"), { required: true }));
         break;
       case "external_forward": fields.push(forwards(p, "targets")); break;
       case "server_chan":
@@ -370,7 +422,7 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       }
       case "random_pick":
         fields.push(input(p, "choices", msg("choices"), { area: 3, convert: lines, required: true }),
-          grid(input(p, "var", msg("optionalResult")), target(p)));
+          grid(input(p, "var", msg("optionalResult")), chatField(p, msg("destChat"))));
         break;
       case "store_state": fields.push(input(p, "keys", msg("varNames"), { convert: parts })); break;
       case "load_state": fields.push(note(msg("loadHint"))); break;
@@ -402,8 +454,8 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
       messages && filters ? matching(filters, "text_rule", "text_value") : null,
       messages && filters ? advanced(msg("moreFilters"),
         filters.chat_id || filters.chat_ids?.length || filters.from_user_ids?.length || filters.ignore_sender_chat,
-        grid(target(filters), input(filters, "chat_ids", msg("moreChats"), { convert: toIds }),
-          senders(filters, rule.triggers[0]?.params), check(filters, "ignore_sender_chat", msg("ignoreSenderChat")))) : null,
+        grid(chatField(filters, msg("chatFilter"), { allowAll: true }), senders(filters, rule.triggers[0]?.params),
+          check(filters, "ignore_sender_chat", msg("ignoreSenderChat")))) : null,
       el("h4", {}, msg("actionOrder")),
       ...rule.handlers.map((item, index, list) => handler(item, index, list, triggerTypes)),
       button(msg("addAction"), () => { rule.handlers.push({ handler: "send_text", params: {} }); redraw(); }),
@@ -427,7 +479,8 @@ export function renderRules(root, kind, config, { changed, chooseChat, chooseMem
         detail.querySelectorAll("[data-send-target]").forEach((input) => {
           const scope = input.dataset.sendTarget;
           input.required = rule.triggers.some((t) =>
-            (!scope || scope === t.type) && t.type !== "message" && !t.params?.chat_id);
+            (!scope || scope === t.type) && t.type !== "message"
+            && !t.params?.chat_id && !t.params?.chat_ids?.length);
         });
       }
     };

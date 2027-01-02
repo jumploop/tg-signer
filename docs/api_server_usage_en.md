@@ -47,6 +47,7 @@ The working directory retains configurations, caches and check-in records in eve
 All three task types support form and JSON editing. Automation looks for `config.json`, `config.yaml` and `config.yml` in that order. Edit the YAML source directly to preserve comments.
 Validate checks the configuration format. Simulate message tests monitor and automation rules against a draft without sending messages, calling AI or running handlers.
 Configuration names are unique within each task type: creating, copying or importing a duplicate name adjusts it with a numeric suffix, renaming to an existing name is rejected, and existing configurations are never overwritten.
+Automation source chats, filter chats and send targets support single selection, multiple selection and Select all; leaving source chats empty matches all chats.
 
 When upgrading an automation with a legacy `state.json` that has no user ID, run it with the original Telegram account first. The first user inherits that state. Other users get separate state files.
 

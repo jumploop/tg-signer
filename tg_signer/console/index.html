@@ -585,7 +585,12 @@
             <input id="chat-search" type="search" data-i18n-placeholder="searchChatHint" autocomplete="off">
             <button class="button button-secondary" id="refresh-chats" type="button" data-i18n="refreshChats"></button>
           </div>
+          <div class="control-row" id="chat-bulk" hidden>
+            <button class="text-button" id="chat-select-all" type="button"></button>
+            <small id="chat-selected" role="status"></small>
+          </div>
           <select id="chat-list" size="5" data-i18n-aria-label="chatList"></select>
+          <div id="chat-check-list" class="chat-check-list" hidden></div>
           <small id="chat-status" role="status"></small>
         </div>
         <div class="field" id="topic-field" hidden>

@@ -102,24 +102,136 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
   const source = $("#chat-source");
   const search = $("#chat-search");
   const list = $("#chat-list");
+  const bulk = $("#chat-bulk");
+  const selectAll = $("#chat-select-all");
+  const selectedCount = $("#chat-selected");
+  const checkList = $("#chat-check-list");
   const topics = $("#chat-topic");
   const status = $("#chat-status");
   const submit = $("#choose-chat");
   const refresh = $("#refresh-chats");
   const folders = $("#refresh-chat-folders");
-  let chats, selected, onPick, withTopics;
+  let chats = [];
+  let selected;
+  let picked = new Map();
+  let visible = [];
+  let multiple = false;
+  let initialSelected = [];
+  let onPick, withTopics;
   let request = 0;
+
+  function chatKey(chat) {
+    return "id:" + String(chat.id);
+  }
+
+  function valueKey(value) {
+    const text = String(value).trim();
+    if (/^-?\d+$/.test(text)) return "id:" + text;
+    if (text.startsWith("@")) return "name:" + text.toLowerCase();
+    return "raw:" + text.toLowerCase();
+  }
+
+  function matchesValue(chat, value) {
+    const text = String(value).trim();
+    if (!text) return false;
+    if (String(chat.id) === text) return true;
+    return Boolean(chat.username && ("@" + chat.username).toLowerCase() === text.toLowerCase());
+  }
 
   function resetSelection() {
     selected = null;
+    picked = new Map();
+    visible = [];
     submit.disabled = true;
     topics.replaceChildren(element("option", { value: "" }, msg("noTopic")));
     $("#topic-field").hidden = true;
+    setText(selectedCount, msg("selectedCount", 0));
+    checkList.replaceChildren();
+  }
+
+  function configureMode() {
+    bulk.hidden = !multiple;
+    checkList.hidden = !multiple;
+    list.hidden = multiple;
+    $("#topic-field").hidden = true;
+    setText(selectAll, msg("selectAll"));
+    setText(selectedCount, msg("selectedCount", picked.size));
+  }
+
+  function seedSelection(values) {
+    picked = new Map();
+    for (const value of values) {
+      const text = String(value).trim();
+      if (!text) continue;
+      const chat = chats.find((item) => matchesValue(item, text));
+      if (chat) picked.set(chatKey(chat), { chat });
+      else picked.set(valueKey(text), { value: text });
+    }
+  }
+
+  function remapSelection() {
+    const next = new Map();
+    for (const item of picked.values()) {
+      if (item.chat) {
+        const chat = chats.find((candidate) => String(candidate.id) === String(item.chat.id));
+        next.set(chatKey(chat || item.chat), { chat: chat || item.chat });
+        continue;
+      }
+      const chat = chats.find((candidate) => matchesValue(candidate, item.value));
+      next.set(chat ? chatKey(chat) : valueKey(item.value), chat ? { chat } : { value: item.value });
+    }
+    picked = next;
+  }
+
+  function updateMulti() {
+    const all = visible.length > 0 && visible.every((item) => picked.has(item.key));
+    selectAll.disabled = !visible.length;
+    setText(selectAll, all ? msg("clearSelection") : msg("selectAll"));
+    setText(selectedCount, msg("selectedCount", picked.size));
+    submit.disabled = !picked.size;
+  }
+
+  function renderMulti(query) {
+    const queryText = query.toLowerCase();
+    const missing = [...picked.values()]
+      .filter((item) => {
+        const label = item.chat ? chatLabel(item.chat) : item.value;
+        const listed = item.chat && chats.some((chat) => String(chat.id) === String(item.chat.id));
+        return !listed && (!queryText || label.toLowerCase().includes(queryText));
+      })
+      .map((item) => ({
+        key: item.chat ? chatKey(item.chat) : valueKey(item.value),
+        chat: item.chat,
+        value: item.value,
+        label: item.chat ? chatLabel(item.chat) : item.value,
+      }));
+    const matched = chats
+      .filter((chat) => !queryText || chatLabel(chat).toLowerCase().includes(queryText))
+      .map((chat) => ({ key: chatKey(chat), chat, label: chatLabel(chat) }));
+    visible = [...missing, ...matched];
+    checkList.replaceChildren(...visible.map((item) => {
+      const control = element("input", { type: "checkbox" });
+      control.checked = picked.has(item.key);
+      control.onchange = () => {
+        if (control.checked) picked.set(item.key, item.chat ? { chat: item.chat } : { value: item.value });
+        else picked.delete(item.key);
+        updateMulti();
+      };
+      return element("label", { className: "chat-check" }, control, element("span", {}, item.label));
+    }));
+    const summary = visible.length ? msg("chatsFound", visible.length)
+      : chats.length ? msg("trySearch") : msg("emptyChatHint");
+    setText(status, summary);
+    updateMulti();
   }
 
   function filter() {
-    resetSelection();
     const query = search.value.toLowerCase().trim();
+    if (multiple) {
+      renderMulti(query);
+      return;
+    }
+    resetSelection();
     const items = chats.map((chat, index) => {
       const text = chatLabel(chat);
       if (text.toLowerCase().includes(query)) return element("option", { value: index }, text);
@@ -131,13 +243,14 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
         : msg("emptyChatHint"));
   }
 
-  async function load({ loadFolders = false, refreshFolders = false } = {}) {
+  async function load({ loadFolders = false, refreshFolders = false, initial = false, clear = false } = {}) {
     const id = ++request;
     const name = account.value;
     const origin = source.value;
-    resetSelection();
+    if (!multiple || initial || clear) resetSelection();
     search.value = "";
-    list.replaceChildren();
+    if (!multiple) list.replaceChildren();
+    checkList.replaceChildren();
     chats = [];
     refresh.disabled = folders.disabled = source.disabled = search.disabled = true;
     if (loadFolders) source.replaceChildren();
@@ -172,6 +285,10 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
         if (id !== request) return;
         chats = result;
       }
+      if (multiple) {
+        if (initial) seedSelection(initialSelected);
+        else remapSelection();
+      }
       filter();
     } catch (error) {
       if (id === request) setText(status, errorMessage(error));
@@ -180,7 +297,7 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     }
   }
 
-  account.onchange = () => load({ loadFolders: true });
+  account.onchange = () => load({ loadFolders: true, clear: true });
   source.onchange = () => load();
   folders.onclick = () => load({ refreshFolders: true });
   refresh.onclick = () => {
@@ -188,7 +305,16 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     load();
   };
   search.oninput = filter;
+  selectAll.onclick = () => {
+    const all = visible.length > 0 && visible.every((item) => picked.has(item.key));
+    for (const item of visible) {
+      if (all) picked.delete(item.key);
+      else picked.set(item.key, item.chat ? { chat: item.chat } : { value: item.value });
+    }
+    renderMulti(search.value.toLowerCase().trim());
+  };
   list.onchange = async () => {
+    if (multiple) return;
     resetSelection();
     const chat = chats[list.value];
     if (!chat) return;
@@ -211,6 +337,15 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
     }
   };
   submit.onclick = () => {
+    if (multiple) {
+      const targets = [...picked.values()].map((item) => item.chat
+        ? { chat_id: item.chat.id, name: chatTitle(item.chat), username: item.chat.username || null }
+        : { chat_id: /^-?\d+$/.test(item.value) ? Number(item.value) : item.value, name: item.value });
+      if (!targets.length) return;
+      onPick(targets, { account: account.value, folder: source.value === "cache" ? "" : source.value });
+      dialog.close();
+      return;
+    }
     const target = {
       chat_id: selected.id,
       name: chatTitle(selected),
@@ -223,14 +358,18 @@ export function createChatPicker({ $, api, element, populateAccounts, folderOpti
   dialog.onclose = () => { request++; resetSelection(); };
 
   return async (accounts, previous, callback, options = {}) => {
-    withTopics = options.topics ?? true;
+    multiple = Boolean(options.multiple);
+    withTopics = !multiple && (options.topics ?? true);
+    initialSelected = Array.isArray(options.selected) ? options.selected : [];
+    onPick = callback;
+    resetSelection();
+    configureMode();
     setText($("#chat-title"), options.title || msg("selectCheckInChat"));
     setText(submit, options.title ? msg("useChat") : msg("addChat"));
     populateAccounts(account, accounts);
     if (accounts.accounts.length === 1) account.value = accounts.accounts[0];
     if (accounts.accounts.includes(previous)) account.value = previous;
-    onPick = callback;
     dialog.showModal();
-    await load({ loadFolders: true });
+    await load({ loadFolders: true, initial: true });
   };
 }
